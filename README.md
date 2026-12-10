@@ -23,8 +23,8 @@ panel, and a reading view, without opening a browser.
 ## Usage
 
 Add the **NewsBlur** widget (`snowballons/newsblur:button`) to a bar. It shows
-the unread count, hides it when the count is zero, and shows `!` when the
-session has expired.
+the unread count (capped at `999+`), hides it when the count is zero, and shows
+`!` when the session has expired.
 
 Click the widget to open the quick panel, right-click it for the reader panel.
 The control-center tile does the same (click quick, right-click reader). From a
