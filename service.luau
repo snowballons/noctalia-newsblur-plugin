@@ -173,7 +173,7 @@ local function recomputeFolders()
 	for _, folder in ipairs(feedModel.folders or {}) do
 		local unread = 0
 		for _, id in ipairs(folder.feedIds or {}) do
-			local feed = feedModel.feeds[id]
+			local feed = feedsLib.get(feedModel, id)
 			if feed ~= nil then
 				unread = unread + (feed.unread or 0)
 			end
@@ -988,7 +988,11 @@ cache.cleanupTmp()
 
 local cachedFeeds = cache.load("feeds.json", SCHEMA)
 if type(cachedFeeds) == "table" and type(cachedFeeds.feeds) == "table" then
-	feedModel = cachedFeeds
+	-- An older snapshot could save an empty feed map beside a populated order
+	-- (integer table keys do not survive JSON). Ignore it and refetch.
+	if next(cachedFeeds.feeds) ~= nil or #(cachedFeeds.order or {}) == 0 then
+		feedModel = cachedFeeds
+	end
 end
 
 local cachedPages = cache.load("pages.json", SCHEMA)

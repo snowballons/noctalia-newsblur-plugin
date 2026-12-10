@@ -20,6 +20,15 @@ local function sortTitle(a, b)
 	return (a.title or ""):lower() < (b.title or ""):lower()
 end
 
+-- Keys must be strings: the host's JSON encoder drops integer-keyed tables, so
+-- a numeric map saves as {} and every feed disappears on the next restore.
+local function keyOf(id)
+	if id == nil then
+		return nil
+	end
+	return tostring(id)
+end
+
 -- Returns a model, or nil plus a reason when the payload must not be shown.
 function M.normalize(data)
 	if type(data) ~= "table" or type(data.feeds) ~= "table" then
@@ -41,7 +50,7 @@ function M.normalize(data)
 			local ps = tonumber(rawFeed.ps) or 0
 			local nt = tonumber(rawFeed.nt) or 0
 			local ng = tonumber(rawFeed.ng) or 0
-			model.feeds[numericId] = {
+			model.feeds[keyOf(numericId)] = {
 				id = numericId,
 				title = rawFeed.feed_title or rawFeed.title or id,
 				address = rawFeed.feed_address,
@@ -68,11 +77,11 @@ function M.normalize(data)
 		for _, item in ipairs(node or {}) do
 			if type(item) == "number" or type(item) == "string" then
 				local id = tonumber(item) or item
-				if model.feeds[id] ~= nil then
+				if model.feeds[keyOf(id)] ~= nil then
 					ids[#ids + 1] = id
 					into[#into + 1] = id
 					if #path > 0 then
-						model.feeds[id].folderPath = path
+						model.feeds[keyOf(id)].folderPath = path
 					end
 				end
 			elseif type(item) == "table" then
@@ -86,7 +95,7 @@ function M.normalize(data)
 					walk(children, childPath, depth + 1, childIds)
 					local unread = 0
 					for _, id in ipairs(childIds) do
-						unread = unread + (model.feeds[id].unread or 0)
+						unread = unread + (model.feeds[keyOf(id)].unread or 0)
 					end
 					model.folders[#model.folders + 1] = {
 						id = table.concat(childPath, "/"),
@@ -121,7 +130,7 @@ function M.normalize(data)
 		order[#order + 1] = id
 	end
 	table.sort(order, function(a, b)
-		return sortTitle(model.feeds[a], model.feeds[b])
+		return sortTitle(model.feeds[keyOf(a)], model.feeds[keyOf(b)])
 	end)
 	model.order = order
 
@@ -135,7 +144,7 @@ function M.applyRefresh(model, data)
 	end
 	for rawId, rawFeed in pairs(data.feeds) do
 		local id = tonumber(rawId) or tostring(rawId)
-		local feed = model.feeds[id]
+		local feed = model.feeds[keyOf(id)]
 		if feed ~= nil and type(rawFeed) == "table" then
 			local ps = tonumber(rawFeed.ps)
 			local nt = tonumber(rawFeed.nt)
@@ -161,7 +170,7 @@ function M.applyRefresh(model, data)
 	for _, folder in ipairs(model.folders) do
 		local unread = 0
 		for _, id in ipairs(folder.feedIds) do
-			local feed = model.feeds[id]
+			local feed = model.feeds[keyOf(id)]
 			if feed ~= nil then
 				unread = unread + feed.unread
 			end
@@ -196,7 +205,7 @@ function M.get(model, id)
 	if type(model) ~= "table" or type(model.feeds) ~= "table" then
 		return nil
 	end
-	return model.feeds[tonumber(id) or id]
+	return model.feeds[keyOf(id)]
 end
 
 function M.firstUnread(model)
@@ -205,7 +214,7 @@ function M.firstUnread(model)
 	end
 	local best = nil
 	for _, id in ipairs(model.order or {}) do
-		local feed = model.feeds[id]
+		local feed = model.feeds[keyOf(id)]
 		if feed ~= nil and feed.unread > 0 then
 			if best == nil or feed.unread > best.unread then
 				best = feed
@@ -224,11 +233,11 @@ function M.search(model, query)
 	local feeds, folders = {}, {}
 	if q == "" then
 		for _, id in ipairs(model.order or {}) do
-			feeds[#feeds + 1] = model.feeds[id]
+			feeds[#feeds + 1] = model.feeds[keyOf(id)]
 		end
 	else
 		for _, id in ipairs(model.order or {}) do
-			local feed = model.feeds[id]
+			local feed = model.feeds[keyOf(id)]
 			local haystack = (feed.title or "") .. " " .. (feed.address or "")
 			if haystack:lower():find(q, 1, true) or noctalia.fuzzyScore(q, haystack) ~= nil then
 				feeds[#feeds + 1] = feed

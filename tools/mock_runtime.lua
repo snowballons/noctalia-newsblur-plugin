@@ -582,6 +582,13 @@ expect(metaState().auth == "signed_in", "signed in after validation")
 expect(metaState().counts.unread == 7, "unread total is ps + nt (7)")
 expect(metaState().counts.saved == 9, "saved count comes from starred_count")
 expect(countFeeds(feedState()) == 2, "two feeds normalized")
+local stringKeys = true
+for key in pairs(feedState().feeds or {}) do
+	if type(key) ~= "string" then
+		stringKeys = false
+	end
+end
+expect(stringKeys, "feed keys are strings so the JSON snapshot round-trips")
 expect(#(feedState().folders or {}) == 2, "nested folders flattened")
 local folders = feedState().folders or {}
 expect(folders[1].unread == 7 and folders[2].unread == 2, "folder unread aggregates descendants")
@@ -611,7 +618,7 @@ print("read: optimistic count and queue flush")
 local beforeReads = #requests
 command("quick", "story.read", { hash = "12:abc123", score = 1, feedId = 12 })
 expect(metaState().counts.unread == 6, "unread decremented optimistically")
-expect(feedState().feeds[12].ps == 2, "score > 0 decrements ps")
+expect(feedState().feeds["12"].ps == 2, "score > 0 decrements ps")
 local sawReadPost = false
 for i = beforeReads + 1, #requests do
 	if routeOf(requests[i].url) == "/reader/mark_story_hashes_as_read" then
@@ -647,6 +654,8 @@ loadEntry("service.luau")
 activeUpdate = update
 expect(metaState().queue.reads == queuedBefore, "queued mark survived the restart")
 expect(metaState().auth == "signed_in", "session survived the restart")
+expect(countFeeds(feedState()) == 2, "feeds survived the restart")
+expect(feedState().feeds["12"] ~= nil, "feed lookup works after a restore")
 
 netDown = false
 tickUntil(function()

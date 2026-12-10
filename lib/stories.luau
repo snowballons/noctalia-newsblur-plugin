@@ -27,7 +27,8 @@ end
 local function feedTitleOf(raw, feeds)
 	local id = tonumber(raw.story_feed_id)
 	if feeds ~= nil and id ~= nil then
-		local feed = feeds[id]
+		-- Feeds are keyed by string so the snapshot survives JSON; accept both.
+		local feed = feeds[id] or feeds[tostring(id)]
 		if feed ~= nil and feed.title ~= nil then
 			return feed.title
 		end
