@@ -5,7 +5,7 @@
 -- must not travel to another host) and classifies every response.
 local M = {}
 
-M.UA = "noctalia-newsblur/0.1.0 (+https://github.com/snowballons/newsblur)"
+M.UA = "noctalia-newsblur/0.2.0 (+https://github.com/snowballons/newsblur)"
 
 -- Kinds match the plan's error taxonomy.
 M.KIND = {
