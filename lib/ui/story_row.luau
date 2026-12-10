@@ -23,6 +23,48 @@ function M.render(story, selected, onSelect, onContext)
 	local rowFill = selected and "surface_container_high" or nil
 	local titleColor = story.read and theme.muted or theme.text
 
+	-- The host rejects non-table children, so optional markers are appended
+	-- only when present instead of using `condition and ui.glyph(...)`.
+	local rowChildren = {
+		ui.box({
+			width = 6,
+			height = 6,
+			radius = 3,
+			fill = story.read and "outline" or "primary",
+		}),
+		ui.label({
+			text = story.title,
+			fontSize = theme.titleSize,
+			fontWeight = story.read and "normal" or "medium",
+			color = titleColor,
+			maxLines = 2,
+			flexGrow = 1,
+		}),
+	}
+	if story.starred then
+		rowChildren[#rowChildren + 1] = ui.glyph({ name = "bookmark-filled", size = 12, color = theme.primary })
+	end
+	if story.score ~= nil and story.score > 0 then
+		rowChildren[#rowChildren + 1] = ui.glyph({ name = "bolt", size = 12, color = theme.primary })
+	end
+	if onContext ~= nil then
+		rowChildren[#rowChildren + 1] = ui.button({
+			key = "story-menu:" .. tostring(story.hash),
+			glyph = "dots-vertical",
+			glyphSize = 14,
+			variant = "ghost",
+			width = 22,
+			height = 22,
+			tooltip = noctalia.tr("story.actions"),
+			onClick = function()
+				onSelect(story)
+			end,
+			onRightClick = function()
+				onContext(story)
+			end,
+		})
+	end
+
 	return ui.column({
 		key = "story:" .. tostring(story.hash),
 		gap = 2,
@@ -34,39 +76,7 @@ function M.render(story, selected, onSelect, onContext)
 			onSelect(story)
 		end,
 	}, {
-		ui.row({ gap = 6, align = "start" }, {
-			ui.box({
-				width = 6,
-				height = 6,
-				radius = 3,
-				fill = story.read and "outline" or "primary",
-			}),
-			ui.label({
-				text = story.title,
-				fontSize = theme.titleSize,
-				fontWeight = story.read and "normal" or "medium",
-				color = titleColor,
-				maxLines = 2,
-				flexGrow = 1,
-			}),
-			story.starred and ui.glyph({ name = "bookmark-filled", size = 12, color = theme.primary }),
-			story.score ~= nil and story.score > 0 and ui.glyph({ name = "bolt", size = 12, color = theme.primary }),
-			onContext ~= nil and ui.button({
-				key = "story-menu:" .. tostring(story.hash),
-				glyph = "dots-vertical",
-				glyphSize = 14,
-				variant = "ghost",
-				width = 22,
-				height = 22,
-				tooltip = noctalia.tr("story.actions"),
-				onClick = function()
-					onSelect(story)
-				end,
-				onRightClick = function()
-					onContext(story)
-				end,
-			}),
-		}),
+		ui.row({ gap = 6, align = "start" }, rowChildren),
 		ui.label({
 			text = metaText(story),
 			fontSize = theme.metaSize,

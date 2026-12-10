@@ -459,6 +459,17 @@ _G.ui = ui
 
 local panelTree = nil
 local panelClosed = 0
+local function treeChildrenAreTables(node)
+	if type(node) ~= "table" then
+		return false
+	end
+	for _, child in ipairs(node.children or {}) do
+		if type(child) ~= "table" or not treeChildrenAreTables(child) then
+			return false
+		end
+	end
+	return true
+end
 _G.panel = {
 	render = function(tree)
 		panelTree = tree
@@ -775,6 +786,7 @@ loadEntry("quick.luau")
 local panelUpdate = update
 onOpen({})
 expect(panelTree ~= nil and panelTree.type == "column", "quick panel renders a tree")
+expect(treeChildrenAreTables(panelTree), "quick panel tree contains only table children")
 onKey("j", true)
 onKey("j", false)
 onKey("m", true)
@@ -931,6 +943,7 @@ loadEntry("reader.luau")
 local readerUpdate = update
 onOpen({})
 expect(panelTree ~= nil and panelTree.type == "column", "reader renders a tree")
+expect(treeChildrenAreTables(panelTree), "reader tree contains only table children")
 expect(noctalia.state.get("nb.nav") == nil, "reader consumes nb.nav")
 expect(stateStore["nb.page.quick"] ~= nil and stateStore["nb.page.reader"] ~= nil, "both panels keep their own page state")
 
