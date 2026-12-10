@@ -279,6 +279,8 @@ local cfg = {
 
 local notifications = {}
 local clipboard = nil
+local contextMenus = {}
+local commands = {}
 local toggledPanels = {}
 local logLines = {}
 local updateInterval = nil
@@ -313,7 +315,8 @@ noctalia = {
 	commandExists = function(name)
 		return name == "chmod" or name == "curl" or name == "xdg-open"
 	end,
-	runAsync = function()
+	runAsync = function(cmd)
+		commands[#commands + 1] = cmd
 		return true
 	end,
 	http = function(request, callback)
@@ -442,8 +445,9 @@ _G.panel = {
 	close = function()
 		panelClosed = panelClosed + 1
 	end,
-	openContextMenu = function()
-		return false
+	openContextMenu = function(request)
+		contextMenus[#contextMenus + 1] = request
+		return true
 	end,
 	setNeedsFrameTick = function() end,
 	setWantsSecondTicks = function() end,
@@ -762,13 +766,83 @@ local function findStoryRow(node)
 	return nil
 end
 
+local function findNodeByKey(node, prefix)
+	if type(node) ~= "table" then
+		return nil
+	end
+	local key = (node.props or {}).key
+	if type(key) == "string" and key:sub(1, #prefix) == prefix then
+		return node
+	end
+	for _, child in ipairs(node.children or {}) do
+		local hit = findNodeByKey(child, prefix)
+		if hit ~= nil then
+			return hit
+		end
+	end
+	return nil
+end
+
+-- Leave a row other than the first selected, so a click on it visibly repaints.
+onKey("shift+g", true)
+onKey("shift+g", false)
+panelUpdate()
+
 local row = findStoryRow(panelTree)
 expect(row ~= nil, "story rows carry a click handler")
 if row ~= nil then
 	local listTree = panelTree
 	row.props.onClick()
 	expect(panelTree ~= listTree, "a click repaints without update()")
-	expect(findStoryRow(panelTree) == nil, "the click opened the reading view")
+	expect(findStoryRow(panelTree) ~= nil, "one click selects without opening")
+	local again = findStoryRow(panelTree)
+	again.props.onClick()
+	expect(findStoryRow(panelTree) == nil, "a second click on the row opens it")
+end
+
+-- Right-click menu sits on the row's menu glyph: the host only supplies a
+-- context menu from a ui.button's onRightClick callback.
+onKey("h", true)
+onKey("h", false)
+panelUpdate()
+local menuButton = findNodeByKey(panelTree, "story-menu:")
+expect(menuButton ~= nil, "story rows expose a right-click target")
+if menuButton ~= nil then
+	local menusBefore = #contextMenus
+	menuButton.props.onRightClick()
+	expect(#contextMenus == menusBefore + 1, "right-click opens a context menu")
+	local request = contextMenus[#contextMenus]
+	local ids = {}
+	for _, item in ipairs(request.items) do
+		if item.id ~= nil then
+			ids[item.id] = true
+		end
+	end
+	expect(ids.read and ids.save and ids.open, "menu offers read, save and open")
+	expect(type(request.context) == "string" and request.context ~= "", "menu carries its story hash")
+
+	local target = nil
+	for _, story in ipairs(pageState().stories or {}) do
+		if story.hash == request.context then
+			target = story
+		end
+	end
+	expect(target ~= nil, "menu target is on the current page")
+	if target ~= nil then
+		local readsBefore = metaState().counts.unread
+		onStoryMenuAction("read", request.context)
+		expect(target.read == true, "menu marks the story read")
+		expect(metaState().counts.unread == readsBefore - 1, "unread count follows the menu action")
+
+		local reopened = findNodeByKey(panelTree, "story-menu:" .. request.context)
+		reopened.props.onRightClick()
+		local second = contextMenus[#contextMenus]
+		expect(second.items[1].label == "story.mark_unread", "menu label reflects the new state")
+
+		local commandsBefore = #commands
+		onStoryMenuAction("open", request.context)
+		expect(#commands == commandsBefore + 1 and commands[#commands][1] == "xdg-open", "menu opens the browser")
+	end
 end
 
 onClose()

@@ -15,7 +15,11 @@ local function metaText(story)
 	return feed
 end
 
-function M.render(story, selected, onSelect)
+-- onSelect: click on the row (or its menu glyph); onContext: right-click on
+-- that glyph. The host only delivers a context menu from a ui.button's
+-- onRightClick, so the row carries a small ghost button as the right-click
+-- target rather than the whole row.
+function M.render(story, selected, onSelect, onContext)
 	local rowFill = selected and "surface_container_high" or nil
 	local titleColor = story.read and theme.muted or theme.text
 
@@ -47,6 +51,21 @@ function M.render(story, selected, onSelect)
 			}),
 			story.starred and ui.glyph({ name = "bookmark-filled", size = 12, color = theme.primary }),
 			story.score ~= nil and story.score > 0 and ui.glyph({ name = "bolt", size = 12, color = theme.primary }),
+			onContext ~= nil and ui.button({
+				key = "story-menu:" .. tostring(story.hash),
+				glyph = "dots-vertical",
+				glyphSize = 14,
+				variant = "ghost",
+				width = 22,
+				height = 22,
+				tooltip = noctalia.tr("story.actions"),
+				onClick = function()
+					onSelect(story)
+				end,
+				onRightClick = function()
+					onContext(story)
+				end,
+			}),
 		}),
 		ui.label({
 			text = metaText(story),

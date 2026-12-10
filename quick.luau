@@ -16,6 +16,7 @@ local theme = require("./lib/ui/theme.luau")
 noctalia.setUpdateInterval(250)
 
 local DWELL_MS = 1000
+local CLICK_MS = 400 -- second click inside this window opens the story
 local STALE_MS = 60 * 1000
 
 local meta = {}
@@ -30,6 +31,7 @@ local selected = 1
 local pickerQuery = ""
 
 local dwell = nil -- { hash, at, sent }
+local lastClick = nil -- { hash, at } for the select-then-open gesture
 
 local render
 
@@ -94,10 +96,15 @@ local function cancelDwell()
 	dwell = nil
 end
 
+local function forgetClick()
+	lastClick = nil
+end
+
 local function openStory(story)
 	if story == nil then
 		return
 	end
+	forgetClick()
 	mode = "read"
 	article = { hash = story.hash, title = story.title, feedTitle = story.feedTitle, loading = true }
 	client.send("story.load", { hash = story.hash })
@@ -112,6 +119,20 @@ end
 local function backToList()
 	mode = "list"
 	cancelDwell()
+	forgetClick()
+	requestRender()
+end
+
+-- Mouse triage: the first click selects, a second click on the same row within
+-- CLICK_MS opens it. Keyboard Enter still opens at once.
+local function clickRow(index, story)
+	selected = index
+	local now = noctalia.nowMs()
+	if lastClick ~= nil and lastClick.hash == story.hash and (now - lastClick.at) <= CLICK_MS then
+		openStory(story)
+		return
+	end
+	lastClick = { hash = story.hash, at = now }
 	requestRender()
 end
 
@@ -173,6 +194,72 @@ local function copyLink()
 	noctalia.copyToClipboard(story.url, "text/plain")
 end
 
+local function findStory(hash)
+	if type(hash) ~= "string" then
+		return nil
+	end
+	for _, story in ipairs(page.stories or {}) do
+		if story.hash == hash then
+			return story
+		end
+	end
+	return nil
+end
+
+-- panel.openContextMenu draws at the pointer that fired onRightClick, so this
+-- must run inside that callback.
+local function openStoryMenu(story)
+	if story == nil or not signedIn() then
+		return
+	end
+	panel.openContextMenu({
+		items = {
+			{
+				id = "read",
+				label = story.read and noctalia.tr("story.mark_unread") or noctalia.tr("story.mark_read"),
+			},
+			{
+				id = "save",
+				label = story.starred and noctalia.tr("story.unsave") or noctalia.tr("story.save"),
+			},
+			{ kind = "separator" },
+			{
+				id = "open",
+				label = noctalia.tr("story.open_browser"),
+				enabled = type(story.url) == "string" and story.url ~= "",
+			},
+		},
+		onActivate = "onStoryMenuAction",
+		context = story.hash,
+		maxVisible = 8,
+	})
+end
+
+-- Called by the host with the menu's action id and the story hash as context.
+function onStoryMenuAction(actionId, context)
+	local story = findStory(context)
+	if story == nil or not signedIn() then
+		return
+	end
+	if actionId == "read" then
+		local read = not story.read
+		client.send(read and "story.read" or "story.unread", { hash = story.hash, score = story.score, feedId = story.feedId })
+		noteStoryRead(story, read)
+	elseif actionId == "save" then
+		local saving = not story.starred
+		client.send(saving and "story.save" or "story.unsave", { hash = story.hash })
+		story.starred = saving
+		if article.hash == story.hash then
+			article.starred = saving
+		end
+	elseif actionId == "open" then
+		if type(story.url) == "string" and story.url:match("^https?://") and noctalia.commandExists("xdg-open") then
+			noctalia.runAsync({ "xdg-open", story.url })
+		end
+	end
+	requestRender()
+end
+
 local function fetchFullText()
 	if article.hash == nil then
 		return
@@ -191,6 +278,7 @@ end
 local function chooseFeed(feed)
 	mode = "list"
 	pickerQuery = ""
+	forgetClick()
 	selected = 1
 	client.send("page.load", { kind = "feed", feedId = feed.id, page = 1 })
 	requestRender()
@@ -199,6 +287,7 @@ end
 local function chooseAll()
 	mode = "list"
 	pickerQuery = ""
+	forgetClick()
 	selected = 1
 	client.send("page.load", { kind = "unread", page = 1 })
 	requestRender()
@@ -207,6 +296,7 @@ end
 local function showPicker()
 	mode = "picker"
 	pickerQuery = ""
+	forgetClick()
 	requestRender()
 end
 
@@ -230,6 +320,7 @@ end
 local function switchTab(kind)
 	mode = "list"
 	cancelDwell()
+	forgetClick()
 	loadPage(kind)
 end
 
@@ -252,6 +343,7 @@ end
 
 local function move(delta)
 	selected = selected + delta
+	forgetClick()
 	clampSelection()
 	-- Walking past the last row pulls the next page instead of stopping dead.
 	if delta > 0 and selected >= storiesCount() and page.hasMore == true and page.loading ~= true then
@@ -382,12 +474,11 @@ local function listBody()
 	local storyRows = {}
 	for index, story in ipairs(page.stories) do
 		storyRows[#storyRows + 1] = rows.render(story, index == selected, function(picked)
+			clickRow(index, picked)
+		end, function(picked)
 			selected = index
-			if mode == "list" then
-				openStory(picked)
-			else
-				requestRender()
-			end
+			openStoryMenu(picked)
+			requestRender()
 		end)
 	end
 	children[#children + 1] = ui.scroll({
@@ -630,6 +721,7 @@ function onOpen(_context)
 	selected = 1
 	pickerQuery = ""
 	cancelDwell()
+	forgetClick()
 
 	if signedIn() then
 		local stale = page.fetchedAt == nil or page.fetchedAt == 0 or (noctalia.nowMs() - page.fetchedAt) > STALE_MS
