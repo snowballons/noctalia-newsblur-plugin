@@ -441,12 +441,18 @@ local function queueFlush()
 					end
 				elseif result.kind == http.KIND.api or result.kind == http.KIND.too_old then
 					for _, intent in ipairs(intents) do
+						local story = findStory(intent.hash)
 						if intent.op == "unread" then
 							-- The unread counter was incremented optimistically.
 							adjustUnread({ feedId = intent.feedId, score = intent.score }, -1)
-							local story = findStory(intent.hash)
 							if story ~= nil then
 								story.read = true
+							end
+						elseif intent.op == "read" then
+							-- The read mark was refused; put the row and the count back.
+							adjustUnread({ feedId = intent.feedId, score = intent.score }, 1)
+							if story ~= nil then
+								story.read = false
 							end
 						end
 						queueLib.remove(q, intent.key)
@@ -1071,6 +1077,13 @@ function onConfigChanged()
 	if session ~= nil and meta.server ~= nil and server ~= meta.server then
 		session = nil
 		sessionLib.remove()
+		cache.clearAll()
+		q = queueLib.empty()
+		pageCache = {}
+		articleCache = {}
+		feedModel = feedsLib.empty()
+		pages = { quick = storiesLib.emptyPage("unread", noctalia.tr("tabs.unread")) }
+		article = { schema = SCHEMA, hash = nil, title = nil, markdown = nil, loading = false, error = nil }
 		meta = emptyMeta()
 		meta.server = server
 		meta.auth = "signed_out"

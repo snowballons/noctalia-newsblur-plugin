@@ -529,20 +529,32 @@ function onKey(chord, pressed)
 	end
 
 	if chord == "j" then
-		move(1)
+		if mode == "list" then
+			move(1)
+		end
 	elseif chord == "k" then
-		move(-1)
+		if mode == "list" then
+			move(-1)
+		end
 	elseif chord == "shift+j" then
-		jumpFeed(1)
+		if mode == "list" then
+			jumpFeed(1)
+		end
 	elseif chord == "shift+k" then
-		jumpFeed(-1)
+		if mode == "list" then
+			jumpFeed(-1)
+		end
 	elseif chord == "g" then
-		selected = 1
-		dirty = true
+		if mode == "list" then
+			selected = 1
+			dirty = true
+		end
 	elseif chord == "shift+g" then
-		selected = storiesCount()
-		clampSelection()
-		dirty = true
+		if mode == "list" then
+			selected = storiesCount()
+			clampSelection()
+			dirty = true
+		end
 	elseif chord == "return" or chord == "space" then
 		if mode == "list" then
 			openStory(selectedStory())
