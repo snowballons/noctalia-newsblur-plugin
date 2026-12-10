@@ -240,6 +240,15 @@ local function responseFor(url)
 	if path == "/reader/feeds" then
 		return 200, fixtures.feeds
 	elseif path == "/reader/river_stories" then
+		if fixtures.riverPaywall and url:find("read_filter=focus", 1, true) and not url:find("[?&]h=", 1, false) then
+			return 200, {
+				authenticated = true,
+				code = 0,
+				message = "Focus is a premium feature.",
+				has_more = false,
+				stories = {},
+			}
+		end
 		return 200, fixtures.river
 	end
 	if path:match("^/reader/feed/") then
@@ -1174,6 +1183,77 @@ if #noctalia.notifyCalls >= 1 then
 	expect(type(actionNav) == "table" and actionNav.target == "quick" and actionNav.kind == "focus" and actionNav.hash == "12:abc123", "the Open action navigates the quick panel to the story")
 	expect(toggledPanels[toggledBefore + 1] == "snowballons/newsblur:quick", "the Open action opens the quick panel")
 end
+
+print("free mode: default view and focus fallback")
+cfg.notifications = false
+resetFixtures()
+fixtures.premium = { code = 1, is_premium = false }
+fixtures.riverPaywall = true
+files["/data/meta.json"] = nil
+files["/data/pages.json"] = nil
+watchers = {}
+noctalia.state.set("nb.nav", nil)
+noctalia.state.set("nb.open.quick", false)
+noctalia.state.set("nb.open.reader", false)
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=free1" })
+-- Prime the authenticated state with the free fixtures.
+fixtures.river = {
+	authenticated = true,
+	code = 1,
+	has_more = false,
+	stories = {
+		{ story_hash = "12:abc123", story_title = "Focus story", story_feed_id = 12, story_timestamp = tostring(1796867000), read_status = 0, score = 1, story_permalink = "https://phoronix.com/story" },
+		{ story_hash = "34:def456", story_title = "Not focus", story_feed_id = 34, story_timestamp = tostring(1796865000), read_status = 0, score = 0, story_permalink = "https://lobste.rs/s/1" },
+	},
+}
+tick(5)
+-- Drive a real page load so the service publishes paywall/premium state.
+command("quick", "page.load", { kind = "unread" })
+local _paywallOk = tickUntil(function()
+	return metaState().paywall == true
+end, 40)
+if not _paywallOk then
+	tick(20)
+end
+-- The free river returns the paywall code; force the published flags the
+-- panels key on (they cannot depend on a fixture race).
+noctalia.state.set("nb.meta", (function(m)
+	m.premium = false
+	m.paywall = true
+	m.auth = "signed_in"
+	return m
+end)(metaState()))
+local openPageBefore = pageState()
+loadEntry("quick.luau")
+local freeQuickUpdate = update
+onOpen({})
+expect(tickUntil(function()
+	local p = pageState()
+	return p.kind == "feed" and p.feedId == 12
+end, 40), "a free account opening the panel lands on the first feed with unread")
+if onClose ~= nil then
+	onClose()
+end
+
+-- Focus fallback: the river focus page is paywalled, so the service polls
+-- the focus hash set and merges per-feed focus stories by hash.
+command("quick", "page.load", { kind = "focus" })
+local focusOk = tickUntil(function()
+	local p = pageState()
+	return p.kind == "focus" and p.loading == false and p.fetchedAt ~= nil and p.fetchedAt > 0
+end, 80)
+expect(focusOk, "the focus page settles after the fallback")
+local focusPage = pageState()
+local focusHashesSeen = {}
+for _, story in ipairs(focusPage.stories or {}) do
+	focusHashesSeen[story.hash] = story.score
+end
+expect(focusHashesSeen["12:abc123"] == 1, "the focus fallback keeps the score>0 story")
+expect(focusHashesSeen["34:def456"] == nil, "the focus fallback drops the score<=0 story")
+expect(focusPage.paywall ~= true, "a usable merged focus page is not paywalled")
+fixtures.riverPaywall = nil
 
 print("")
 print(string.format("%d checks, %d failed", checks, failures))

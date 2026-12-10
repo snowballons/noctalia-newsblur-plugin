@@ -897,6 +897,19 @@ function onOpen(_context)
 	end
 
 	if signedIn() then
+		-- Free accounts (PLAN 10.3): the All river is paywalled, so default to
+		-- the first feed with unread instead of an unusable river page. A
+		-- usable current page (feed, saved, or focus with stories) is kept.
+		local freeAccount = meta.paywall == true or meta.premium == false
+		local usablePage = page.kind ~= nil and page.kind ~= "unread" and #(page.stories or {}) > 0
+		if freeAccount and not usablePage then
+			local feed = feedsLib.firstUnread(feedModel)
+			if feed ~= nil and feed.id ~= nil then
+				client.send("page.load", { kind = "feed", feedId = feed.id, page = 1 })
+				render()
+				return
+			end
+		end
 		local stale = page.fetchedAt == nil or page.fetchedAt == 0 or (noctalia.nowMs() - page.fetchedAt) > STALE_MS
 		if stale and page.kind ~= nil then
 			client.send("page.load", {

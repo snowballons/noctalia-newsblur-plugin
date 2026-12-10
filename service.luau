@@ -857,6 +857,102 @@ local function startPage(view, kind, feedId, folderId, pageNo, append)
 		if flags.paywall then
 			meta.paywall = true
 		end
+		-- Free-mode focus fallback (PLAN 10.4): a paywalled river focus page
+		-- still yields per-feed focus stories. Poll the focus hash set, fetch
+		-- by hash in batches, and keep only Focus stories (score > 0).
+		if flags.paywall and kind == "focus" and pageNo == 1 and not append then
+			model.loading = true
+			local function finishFocus(stories, isPaywall)
+				model.stories = stories
+				model.hasMore = false
+				model.paywall = isPaywall == true
+				model.loading = false
+				model.fetchedAt = noctalia.nowMs()
+				model.page = pageNo
+				model.kind = kind
+				model.feedId = feedId
+				model.folderId = folderId
+				model.title = titleFor(kind, feedId)
+				model.key = key
+				model.error = nil
+				pageCache[key] = model
+				meta.counts.focus = #stories
+				savePages()
+				publishPage(view)
+				publishMeta()
+			end
+			local function focusOnlyFrom(gathered)
+				local focusOnly = {}
+				for _, story in ipairs(gathered) do
+					if (tonumber(story.score) or 0) > 0 then
+						focusOnly[#focusOnly + 1] = story
+					end
+				end
+				return focusOnly
+			end
+			request(api.unreadHashes("focus"), 21, "stories", function(hashesResult, hashesOk, hashesDone)
+				hashesDone()
+				if gen ~= pageGen[view] then
+					return
+				end
+				if not hashesOk then
+					finishFocus(list, true)
+					return
+				end
+				local byFeed = hashesResult.data and hashesResult.data.unread_feed_story_hashes or {}
+				local hashes = {}
+				for _, feedHashes in pairs(byFeed) do
+					for _, hash in ipairs(feedHashes or {}) do
+						if type(hash) == "string" and hash ~= "" then
+							hashes[#hashes + 1] = hash
+						end
+					end
+				end
+				if #hashes == 0 then
+					finishFocus(list, true)
+					return
+				end
+				table.sort(hashes)
+				local gathered = {}
+				local function fetchBatch(offset)
+					if offset > #hashes then
+						local focusOnly = focusOnlyFrom(gathered)
+						finishFocus(focusOnly, #focusOnly == 0)
+						return
+					end
+					local batch = {}
+					for i = offset, math.min(offset + 99, #hashes) do
+						batch[#batch + 1] = hashes[i]
+					end
+					request(api.riverByHashes(batch), 22, "stories", function(batchResult, batchOk, batchDone)
+						batchDone()
+						if gen ~= pageGen[view] then
+							return
+						end
+						if not batchOk then
+							local focusOnly = focusOnlyFrom(gathered)
+							if #focusOnly > 0 then
+								finishFocus(focusOnly, false)
+							else
+								finishFocus(list, true)
+							end
+							return
+						end
+						local batchList = storiesLib.fromResponse(batchResult.data, feedModel.feeds, os.time())
+						for _, story in ipairs(batchList) do
+							rememberContent(story.hash, story.content)
+							story.content = nil
+							gathered[#gathered + 1] = story
+						end
+						fetchBatch(offset + 100)
+					end)
+				end
+				fetchBatch(1)
+			end)
+			publishPage(view)
+			publishMeta()
+			return
+		end
 		local merged = append and storiesLib.merge(model.stories or {}, list) or list
 		model.stories = merged
 		model.hasMore = flags.hasMore == true

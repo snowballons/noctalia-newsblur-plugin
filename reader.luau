@@ -760,9 +760,21 @@ function onOpen(_context)
 		pendingHash = nav.hash
 		loadPage(nav.kind or "unread", nav.feedId)
 	elseif signedIn() then
-		local stale = page.fetchedAt == nil or page.fetchedAt == 0 or (noctalia.nowMs() - page.fetchedAt) > STALE_MS
-		if stale then
-			loadPage(page.kind or "unread", page.feedId)
+		-- Free accounts (PLAN 10.3): default to the first feed with unread
+		-- instead of the paywalled All river (see quick.luau onOpen).
+		local freeAccount = meta.paywall == true or meta.premium == false
+		local usablePage = page.kind ~= nil and page.kind ~= "unread" and #(page.stories or {}) > 0
+		local feed = nil
+		if freeAccount and not usablePage then
+			feed = feedsLib.firstUnread(feedModel)
+		end
+		if feed ~= nil and feed.id ~= nil then
+			loadPage("feed", feed.id)
+		else
+			local stale = page.fetchedAt == nil or page.fetchedAt == 0 or (noctalia.nowMs() - page.fetchedAt) > STALE_MS
+			if stale then
+				loadPage(page.kind or "unread", page.feedId)
+			end
 		end
 	end
 
