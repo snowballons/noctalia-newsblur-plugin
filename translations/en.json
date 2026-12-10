@@ -13,7 +13,6 @@
   "panel.quick.title": "NewsBlur",
   "panel.auth.title": "Sign in to NewsBlur",
   "panel.quick.unread": "{count} unread",
-  "panel.quick.no_count": "NewsBlur",
 
   "tabs.unread": "Unread",
   "tabs.focus": "Focus",
@@ -23,11 +22,8 @@
   "status.syncing": "Syncing…",
   "status.synced": "Synced {time}",
   "status.offline": "Offline · showing cache",
-  "status.offline_retry": "Offline · retry {time}",
   "status.rate_limited": "Slow down · retry {time}",
   "status.queued": "{reads} read marks, {stars} saved changes waiting",
-  "status.queued_reads": "{count} read marks waiting",
-  "status.queued_stars": "{count} saved changes waiting",
   "status.expired": "Session expired",
   "status.signing_in": "Signing in…",
   "status.error": "NewsBlur returned an error",
@@ -51,7 +47,6 @@
   "story.mark_unread": "Mark unread",
   "story.save": "Save",
   "story.unsave": "Unsave",
-  "story.open": "Open",
   "story.open_browser": "Browser",
   "story.actions": "Right-click for actions",
   "story.copy_link": "Copy link",
@@ -59,14 +54,10 @@
   "feed.mark_older_title": "Mark older as read?",
   "feed.mark_older_body": "{count} unread stories in this feed will be marked read.",
   "feed.mark_older_pending": "Marking…",
-  "feed.mark_older_done": "Feed marked read",
   "notify.focus_title": "{count} new Focus stories",
   "notify.focus_body": "{feeds}",
   "notify.open": "Open",
   "notify.mark_read": "Mark read",
-  "story.full_text": "Full text",
-  "story.read": "Read",
-  "story.saved_badge": "Saved",
   "story.loading": "Loading story…",
 
   "empty.caught_up": "You're all caught up.",
@@ -86,7 +77,6 @@
   "error.user_agent": "NewsBlur banned this client's user agent.",
   "error.not_found": "This story is no longer available.",
   "error.retry": "Retry",
-  "error.back": "Back",
 
   "paywall.title": "All stories needs Premium",
   "paywall.body": "Free accounts get three stories from All stories. Pick a feed to read, or upgrade on NewsBlur.",
@@ -100,7 +90,6 @@
   "picker.all": "All stories",
   "picker.placeholder": "Filter feeds",
   "picker.empty": "No feeds match.",
-  "picker.folder": "Folder",
 
   "launcher.unread_subtitle": "{count} unread",
   "launcher.focus_subtitle": "Focus stories",
@@ -108,9 +97,7 @@
   "launcher.feed_subtitle": "{folder} · {count} unread",
   "launcher.feed_subtitle_plain": "{count} unread",
 
-  "article.reading_time": "{minutes} min read",
   "article.extracted": "Extracted text",
-  "article.feed_source": "Feed",
 
   "widget.tooltip.unread": "Unread",
   "widget.tooltip.focus": "Focus",
