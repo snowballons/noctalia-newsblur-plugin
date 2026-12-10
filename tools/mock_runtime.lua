@@ -596,6 +596,7 @@ expect(page.stories[1].hash == "12:abc123", "story_hash is the handle")
 expect(page.stories[1].feedTitle == "Phoronix", "feed title resolved")
 expect(page.hasMore == false, "has_more false respected")
 expect(page.paywall == false, "no paywall on a premium river")
+expect(page.stories[1].content == nil, "page summaries carry no HTML")
 
 print("story: markdown without HTML")
 command("quick", "story.load", { hash = "12:abc123" })
@@ -645,6 +646,7 @@ stateStore["nb.cmd"] = nil
 loadEntry("service.luau")
 activeUpdate = update
 expect(metaState().queue.reads == queuedBefore, "queued mark survived the restart")
+expect(metaState().auth == "signed_in", "session survived the restart")
 
 netDown = false
 tickUntil(function()

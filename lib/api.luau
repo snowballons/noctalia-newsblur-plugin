@@ -81,6 +81,15 @@ function M.page(kind, opts)
 	return { method = "GET", path = "/reader/river_stories", query = query }
 end
 
+-- Fetch one known story by hash; used when a cached page has no HTML left.
+function M.byHash(hash)
+	return {
+		method = "GET",
+		path = "/reader/river_stories",
+		query = { { "h", hash }, { "limit", "1" } },
+	}
+end
+
 function M.unreadHashes(filter)
 	return {
 		method = "GET",

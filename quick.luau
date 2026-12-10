@@ -392,21 +392,17 @@ local function listBody()
 end
 
 local function pickerBody()
-	local feeds, folders = feedsLib.search(feedModel, pickerQuery)
+	local feeds = feedsLib.search(feedModel, pickerQuery)
+	-- v0.1 lists feeds only: folder rivers arrive with the launcher in 0.2.
 	return picker.render({
 		query = pickerQuery,
 		feeds = feeds,
-		folders = folders,
+		folders = {},
 		onQuery = function(text)
 			pickerQuery = text or ""
 			dirty = true
 		end,
 		onPickFeed = chooseFeed,
-		onPickFolder = function(folder)
-			if folder.feedIds ~= nil and #folder.feedIds > 0 then
-				chooseFeed({ id = folder.feedIds[1] })
-			end
-		end,
 		onPickAll = chooseAll,
 		onClose = closePicker,
 	})

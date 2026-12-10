@@ -73,6 +73,14 @@ function M.render(opts)
 			color = theme.primary,
 		})
 	end
+	if type(article.message) == "string" and article.message ~= "" then
+		header[#header + 1] = ui.label({
+			text = article.message,
+			fontSize = 10,
+			color = theme.warning,
+			maxLines = 2,
+		})
+	end
 
 	local actions = ui.row({ gap = 4, align = "center" }, {
 		ui.button({

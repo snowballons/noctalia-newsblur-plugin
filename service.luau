@@ -72,6 +72,10 @@ local article = {
 }
 local pageCache = {}
 local articleCache = {}
+-- Story HTML stays in the service VM: published summaries are small, and the
+-- article is built on demand.
+local contentCache = {}
+local contentOrder = {}
 
 local q = queueLib.load()
 
@@ -354,6 +358,20 @@ local function findStory(hash)
 	return storiesLib.find(pages.quick, hash)
 end
 
+local function rememberContent(hash, html)
+	if type(hash) ~= "string" or type(html) ~= "string" or html == "" then
+		return
+	end
+	if contentCache[hash] == nil then
+		contentOrder[#contentOrder + 1] = hash
+	end
+	contentCache[hash] = html
+	while #contentOrder > 200 do
+		local oldest = table.remove(contentOrder, 1)
+		contentCache[oldest] = nil
+	end
+end
+
 -- ── jobs ────────────────────────────────────────────────────────
 local function queueFlush()
 	enqueue({
@@ -558,6 +576,11 @@ local function startPage(kind, feedId, folderId, pageNo, append)
 		end
 
 		local list, flags = storiesLib.fromResponse(result.data, feedModel.feeds, os.time())
+		-- Strip story_content before publishing: a page carries summaries only.
+		for _, story in ipairs(list) do
+			rememberContent(story.hash, story.content)
+			story.content = nil
+		end
 		if flags.paywall then
 			meta.paywall = true
 		end
@@ -584,6 +607,30 @@ local function startPage(kind, feedId, folderId, pageNo, append)
 	pump()
 end
 
+local function publishArticleFor(story, rawHtml)
+	local markdown = htmlLib.toMarkdown(rawHtml or "", story.url)
+	article = {
+		schema = SCHEMA,
+		hash = story.hash,
+		title = story.title,
+		feedTitle = story.feedTitle,
+		authors = story.authors,
+		publishedAt = story.timestamp,
+		markdown = markdown,
+		source = "feed",
+		url = story.url,
+		read = story.read,
+		starred = story.starred,
+		loading = false,
+		error = nil,
+		message = nil,
+		fetchedAt = noctalia.nowMs(),
+	}
+	articleCache[story.hash] = article
+	saveArticles()
+	publishArticle()
+end
+
 local function openStory(hash)
 	local story = findStory(hash)
 	if story == nil then
@@ -608,26 +655,39 @@ local function openStory(hash)
 		return
 	end
 
-	local markdown = htmlLib.toMarkdown(story.content or "", story.url)
+	local content = contentCache[hash]
+	if type(content) == "string" and content ~= "" then
+		publishArticleFor(story, content)
+		return
+	end
+
+	-- A restored page holds summaries only, so fetch this story's content once.
 	article = {
 		schema = SCHEMA,
 		hash = hash,
 		title = story.title,
-		feedTitle = story.feedTitle,
-		authors = story.authors,
-		publishedAt = story.timestamp,
-		markdown = markdown,
-		source = "feed",
-		url = story.url,
-		read = story.read,
-		starred = story.starred,
-		loading = false,
-		error = nil,
-		fetchedAt = noctalia.nowMs(),
+		loading = true,
 	}
-	articleCache[hash] = article
-	saveArticles()
 	publishArticle()
+	request(api.byHash(hash), 25, "stories", function(result, ok, done)
+		done()
+		if not ok then
+			article.loading = false
+			article.error = result.message or noctalia.tr("error.network")
+			publishArticle()
+			return
+		end
+		local list = storiesLib.fromResponse(result.data, feedModel.feeds, os.time())
+		local fetched = list[1]
+		if fetched == nil then
+			article.loading = false
+			article.error = noctalia.tr("error.not_found")
+			publishArticle()
+			return
+		end
+		rememberContent(hash, fetched.content)
+		publishArticleFor(story, fetched.content)
+	end)
 end
 
 local function setRead(hash, readWanted, score, feedId)
@@ -841,14 +901,15 @@ handlers["story.original"] = function(args, sender, id)
 	request(api.originalText(args.hash), 50, "text", function(result, ok, done)
 		done()
 		if not ok then
-			article.error = noctalia.tr("error.full_text")
+			-- Keep the feed content; the badge is enough to explain the miss.
+			article.message = noctalia.tr("error.full_text")
 			publishArticle()
 			reply(sender, id, false, result.kind)
 			return
 		end
 		local data = result.data or {}
 		if data.failed == true or type(data.original_text) ~= "string" or #data.original_text < 100 then
-			article.error = noctalia.tr("error.full_text")
+			article.message = noctalia.tr("error.full_text")
 			publishArticle()
 			reply(sender, id, false, "failed")
 			return
@@ -868,6 +929,7 @@ handlers["story.original"] = function(args, sender, id)
 			starred = story.starred,
 			loading = false,
 			error = nil,
+			message = nil,
 			fetchedAt = noctalia.nowMs(),
 		}
 		articleCache[args.hash] = article
