@@ -1081,6 +1081,8 @@ Five settings in v0.1. Everything else is a constant until someone asks for it.
 Hard-coded constants, not settings: page size 30 (10–50 clamp), dwell 1000 ms, default tab `unread`,
 bulk-read always confirms, `allow_insecure_tls = false`. `notifications=true` does nothing until M2; do not
 show a dead toggle that appears to work.
+<!-- NOTE (v0.2): notifications are fully implemented in service.luau (§11.11). The paragraph above
+     describes the v0.1 state and is kept for historical accuracy; the toggle is live in 0.2.0. -->
 
 No password, cookie, or token in settings. `secret = true` is not a substitute for not storing a password.
 
