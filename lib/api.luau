@@ -90,6 +90,21 @@ function M.byHash(hash)
 	}
 end
 
+function M.riverByHashes(hashes)
+	local query = {}
+	for i, hash in ipairs(hashes or {}) do
+		if i > 100 then
+			break
+		end
+		query[#query + 1] = { "h", hash }
+	end
+	if #query == 0 then
+		query[#query + 1] = { "h", "" }
+	end
+	query[#query + 1] = { "limit", "100" }
+	return { method = "GET", path = "/reader/river_stories", query = query }
+end
+
 function M.unreadHashes(filter)
 	return {
 		method = "GET",

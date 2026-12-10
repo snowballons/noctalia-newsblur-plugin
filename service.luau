@@ -61,6 +61,20 @@ end
 local session = sessionLib.load()
 local meta = emptyMeta()
 local feedModel = feedsLib.empty()
+-- Notifications are quiet by default: refresh_feeds only carries counts, so
+-- a Focus story's identity comes from the Focus hash poll when ps rises.
+local NOTIFY_COOLDOWN_MS = 30 * 60 * 1000
+local NOTIFY_MAX_PER_POLL = 3
+local notificationState = {
+	focusPs = nil,
+	seenHashOrder = {},
+	seenHashSet = {},
+	lastNotifyAt = 0,
+	primed = false,
+	pendingOpenHash = nil,
+	lastNotifiedHashes = {},
+	lastNotifiedContext = {},
+}
 -- Each panel keeps its own page and article view so opening the reader never
 -- clobbers the quick panel's list (and vice versa).
 local VIEWS = { "quick", "reader" }
@@ -151,6 +165,9 @@ local function saveMeta()
 		syncedAt = meta.syncedAt,
 		server = meta.server,
 		username = meta.username,
+		focusPs = notificationState.focusPs,
+		seenFocusHashes = notificationState.seenHashOrder,
+		lastNotifyAt = notificationState.lastNotifyAt,
 	})
 end
 
@@ -396,6 +413,228 @@ local function rememberContent(hash, html)
 end
 
 -- ── jobs ────────────────────────────────────────────────────────
+-- onNotifyAction (below) marks stories read through setRead, which is
+-- defined further down; forward-declare it so the callback resolves.
+local setRead
+
+local function focusPsTotal()
+	local total = 0
+	for _, feed in pairs(feedModel.feeds or {}) do
+		total = total + (tonumber(feed.ps) or 0)
+	end
+	return total
+end
+
+local function rememberSeenFocusHash(hash)
+	if type(hash) ~= "string" or hash == "" or notificationState.seenHashSet[hash] == true then
+		return
+	end
+	notificationState.seenHashSet[hash] = true
+	notificationState.seenHashOrder[#notificationState.seenHashOrder + 1] = hash
+	while #notificationState.seenHashOrder > 500 do
+		local oldest = table.remove(notificationState.seenHashOrder, 1)
+		notificationState.seenHashSet[oldest] = nil
+	end
+end
+
+local function restoreSeenFocusHashes(list)
+	notificationState.seenHashOrder = {}
+	notificationState.seenHashSet = {}
+	if type(list) ~= "table" then
+		return
+	end
+	for _, hash in ipairs(list) do
+		rememberSeenFocusHash(hash)
+	end
+end
+
+local function uniqueFeedTitles(stories)
+	local seen = {}
+	local titles = {}
+	for _, story in ipairs(stories or {}) do
+		local title = story.feedTitle
+		if type(title) == "string" and title ~= "" and not seen[title] then
+			seen[title] = true
+			titles[#titles + 1] = title
+		end
+	end
+	return titles
+end
+
+local function panelIsOpenOnFocus()
+	if noctalia.state.get("nb.open.quick") == true then
+		local page = pages.quick
+		if page ~= nil and page.kind == "focus" then
+			return true
+		end
+	end
+	if noctalia.state.get("nb.open.reader") == true then
+		local page = pages.reader
+		if page ~= nil and page.kind == "focus" then
+			return true
+		end
+	end
+	return false
+end
+
+local function pendingReadHashes()
+	local pending = {}
+	for _, intent in ipairs(q.intents or {}) do
+		if intent.op == "read" and intent.hash ~= nil then
+			pending[intent.hash] = true
+		end
+	end
+	return pending
+end
+
+local function notifyFocusStories(candidates)
+	if #candidates == 0 then
+		return 0
+	end
+	local title = noctalia.tr("notify.focus_title", { count = #candidates })
+	local feedTitles = uniqueFeedTitles(candidates)
+	local body = #feedTitles > 0 and noctalia.tr("notify.focus_body", { feeds = table.concat(feedTitles, ", ") }) or nil
+	local context = {}
+	for index, story in ipairs(candidates) do
+		context["hash" .. tostring(index)] = story.hash
+		context["feedId" .. tostring(index)] = story.feedId
+		context["score" .. tostring(index)] = story.score
+	end
+	notificationState.lastNotifiedHashes = {}
+	notificationState.lastNotifiedContext = context
+	for _, story in ipairs(candidates) do
+		notificationState.lastNotifiedHashes[#notificationState.lastNotifiedHashes + 1] = story.hash
+	end
+
+	local options = {
+		actions = {
+			{ id = "default", label = noctalia.tr("notify.open") },
+			{ id = "mark_read", label = noctalia.tr("notify.mark_read") },
+		},
+		onAction = "onNotifyAction",
+		context = candidates[1].hash,
+	}
+
+	local ok = pcall(function()
+		noctalia.notify(title, body, options)
+	end)
+	if ok then
+		for _, story in ipairs(candidates) do
+			rememberSeenFocusHash(story.hash)
+		end
+		notificationState.lastNotifyAt = noctalia.nowMs()
+		return #candidates
+	end
+	return 0
+end
+
+function onNotifyAction(actionId, context)
+	local firstHash = context
+	if type(firstHash) ~= "string" or firstHash == "" then
+		return
+	end
+	if actionId == "mark_read" then
+		for _, hash in ipairs(notificationState.lastNotifiedHashes or {}) do
+			local ctx = notificationState.lastNotifiedContext or {}
+			local feedId = nil
+			local score = 0
+			for i = 1, #notificationState.lastNotifiedHashes do
+				if ctx["hash" .. tostring(i)] == hash then
+					feedId = ctx["feedId" .. tostring(i)]
+					score = tonumber(ctx["score" .. tostring(i)]) or 0
+				end
+			end
+			setRead(hash, true, score, feedId)
+		end
+	elseif actionId == "default" or actionId == "open" then
+		notificationState.pendingOpenHash = firstHash
+		noctalia.state.set("nb.nav", {
+			target = "quick",
+			kind = "focus",
+			hash = firstHash,
+		})
+		if noctalia.state.get("nb.open.quick") ~= true then
+			noctalia.togglePanel("snowballons/newsblur:quick")
+		end
+	end
+end
+
+local function maybeNotifyFromRefresh(result)
+	if cfg("notifications") ~= true or meta.auth ~= "signed_in" or meta.paywall == true then
+		return
+	end
+	if noctalia.nowMs() < pausedUntil then
+		return
+	end
+
+	-- Baseline first: the first poll after boot, sign-in or resume only primes
+	-- the counter, and a rise seen while the panel is open or inside the
+	-- cooldown is consumed rather than queued for a later toast.
+	local newPs = focusPsTotal()
+	local previousPs = notificationState.focusPs
+	local wasPrimed = notificationState.primed
+	notificationState.focusPs = newPs
+	if not wasPrimed then
+		notificationState.primed = true
+		return
+	end
+	if previousPs == nil or newPs <= previousPs then
+		return
+	end
+	if panelIsOpenOnFocus() then
+		return
+	end
+	local now = noctalia.nowMs()
+	if notificationState.lastNotifyAt > 0 and (now - notificationState.lastNotifyAt) < NOTIFY_COOLDOWN_MS then
+		return
+	end
+
+	request(api.unreadHashes("focus"), 45, "stories", function(hashesResult, hashesOk, done)
+		done()
+		if not hashesOk then
+			return
+		end
+		local byFeed = hashesResult.data and hashesResult.data.unread_feed_story_hashes or {}
+		local fresh = {}
+		local pending = pendingReadHashes()
+		for _, list in pairs(byFeed) do
+			for _, hash in ipairs(list or {}) do
+				if type(hash) == "string" and hash ~= "" and not notificationState.seenHashSet[hash] and pending[hash] ~= true then
+					fresh[#fresh + 1] = hash
+				end
+			end
+		end
+		if #fresh == 0 then
+			return
+		end
+		table.sort(fresh)
+		local capped = {}
+		for i = 1, math.min(#fresh, NOTIFY_MAX_PER_POLL) do
+			capped[#capped + 1] = fresh[i]
+		end
+		request(api.riverByHashes(capped), 45, "stories", function(storiesResult, storiesOk, storiesDone)
+			storiesDone()
+			if not storiesOk then
+				return
+			end
+			local list = storiesLib.fromResponse(storiesResult.data, feedModel.feeds, os.time())
+			local candidates = {}
+			for _, story in ipairs(list) do
+				if (tonumber(story.score) or 0) > 0 and story.read ~= true and not notificationState.seenHashSet[story.hash] then
+					candidates[#candidates + 1] = story
+					if #candidates >= NOTIFY_MAX_PER_POLL then
+						break
+					end
+				end
+			end
+			if #candidates > 0 then
+				notifyFocusStories(candidates)
+				saveMeta()
+			end
+		end)
+	end)
+end
+
 local function queueFlush()
 	enqueue({
 		name = "queue.flush",
@@ -515,6 +754,7 @@ local function jobRefresh()
 		saveMeta()
 		publishMeta()
 		publishFeeds()
+		maybeNotifyFromRefresh(result)
 		queueFlush()
 	end)
 end
@@ -726,7 +966,7 @@ local function openStory(view, hash)
 	end)
 end
 
-local function setRead(hash, readWanted, score, feedId)
+setRead = function(hash, readWanted, score, feedId)
 	local story = findStory(hash)
 	if story == nil then
 		story = { hash = hash, score = score or 0, feedId = feedId, read = not readWanted }
@@ -814,6 +1054,8 @@ handlers["auth.password"] = function(args, sender, id)
 				reply(sender, id, false, "credentials")
 				return
 			end
+			notificationState.primed = false
+			notificationState.focusPs = nil
 			session = result
 			sessionLib.save(session)
 			meta.auth = "signed_in"
@@ -848,6 +1090,8 @@ handlers["auth.cookie"] = function(args, sender, id)
 			return
 		end
 		local data = validation.data or {}
+		notificationState.primed = false
+		notificationState.focusPs = nil
 		session = {
 			schema = sessionLib.SCHEMA,
 			server = serverUrl(),
@@ -878,6 +1122,13 @@ handlers["auth.logout"] = function(args, sender, id)
 	pageCache = {}
 	articleCache = {}
 	feedModel = feedsLib.empty()
+	notificationState.focusPs = nil
+	notificationState.primed = false
+	notificationState.lastNotifyAt = 0
+	notificationState.pendingOpenHash = nil
+	notificationState.lastNotifiedHashes = {}
+	notificationState.lastNotifiedContext = {}
+	restoreSeenFocusHashes(nil)
 	for _, view in ipairs(VIEWS) do
 		pages[view] = storiesLib.emptyPage("unread", noctalia.tr("tabs.unread"))
 		articles[view] = emptyArticle()
@@ -1110,6 +1361,9 @@ if type(cachedMeta) == "table" then
 	meta.paywall = cachedMeta.paywall == true
 	meta.syncedAt = tonumber(cachedMeta.syncedAt) or 0
 	meta.username = cachedMeta.username
+	notificationState.focusPs = tonumber(cachedMeta.focusPs)
+	notificationState.lastNotifyAt = tonumber(cachedMeta.lastNotifyAt) or 0
+	restoreSeenFocusHashes(cachedMeta.seenFocusHashes)
 end
 
 meta.server = serverUrl()
@@ -1196,6 +1450,7 @@ function onConfigChanged()
 end
 
 function onResume()
+	notificationState.primed = false
 	meta.offline = false
 	meta.retryAt = 0
 	pausedUntil = 0

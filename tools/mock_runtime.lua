@@ -213,6 +213,10 @@ local function resetFixtures()
 				["34"] = { ps = 1, nt = 1, ng = 0, feed_title = "Lobsters", active = true },
 			},
 		},
+		focusHashes = {
+			authenticated = true,
+			unread_feed_story_hashes = { ["12"] = { "12:abc123" }, ["34"] = { "34:def456" } },
+		},
 		mark = { code = 1, story_hashes = { "12:abc123" } },
 		star = { code = 1, starred_count = 10 },
 		status = nil,
@@ -243,6 +247,8 @@ local function responseFor(url)
 	end
 	if path == "/reader/refresh_feeds" then
 		return 200, fixtures.refresh
+	elseif path == "/reader/unread_story_hashes" then
+		return 200, fixtures.focusHashes
 	elseif path == "/reader/starred_stories" then
 		return 200, { authenticated = true, stories = {}, feeds = {} }
 	elseif path == "/reader/mark_story_hashes_as_read" then
@@ -341,6 +347,9 @@ noctalia = {
 	end,
 	notify = function(title, body, options)
 		notifications[#notifications + 1] = title
+		if noctalia.notifyCalls == nil then
+			noctalia.notifyCalls = {}
+		end
 		noctalia.notifyCalls[#noctalia.notifyCalls + 1] = { title = title, body = body, options = options }
 	end,
 	notifyError = function(title)
@@ -1103,6 +1112,67 @@ if menuTarget ~= nil then
 	local clipBefore = clipboard
 	onStoryMenuAction("copy", menuTarget.hash)
 	expect(clipboard == menuTarget.url, "copy menu item puts the story link on the clipboard")
+end
+
+print("notifications: new Focus stories")
+cfg.notifications = true
+noctalia.notifyCalls = {}
+files["/data/meta.json"] = nil
+files["/data/pages.json"] = nil
+onClose()
+loadEntry("service.luau")
+activeUpdate = update
+tick(70 * 60)
+local primeMark = metaState().syncedAt or 0
+command("quick", "sync.refresh", {})
+tickUntil(function()
+	return (metaState().syncedAt or 0) > primeMark
+end, 40)
+expect(#noctalia.notifyCalls == 0, "the first refresh after sign-in only primes, no toast for what is already unread")
+
+fixtures.refresh.feeds["12"] = { ps = 3, nt = 3, ng = 4, feed_title = "Phoronix", active = true }
+tick(70)
+command("quick", "sync.refresh", {})
+expect(tickUntil(function()
+	return #noctalia.notifyCalls >= 1
+end, 40), "a rise in Focus unread raises a notification")
+if #noctalia.notifyCalls >= 1 then
+	local call = noctalia.notifyCalls[1]
+	expect(call.options.onAction == "onNotifyAction", "the notification routes actions to onNotifyAction")
+	expect(call.options.actions[1].id == "default" and call.options.actions[2].id == "mark_read", "the notification offers Open and Mark read")
+	expect(call.options.context == "12:abc123", "only the Focus story (score over 0) is a candidate")
+	expect(type(call.body) == "string" and call.body ~= "", "the notification body names the feed")
+end
+
+fixtures.refresh.feeds["12"] = { ps = 4, nt = 4, ng = 4, feed_title = "Phoronix", active = true }
+tick(70)
+command("quick", "sync.refresh", {})
+tick(10)
+expect(#noctalia.notifyCalls == 1, "a story already notified is not toasted again")
+if #noctalia.notifyCalls >= 1 then
+	local markBaseline = #requests
+	onNotifyAction("mark_read", noctalia.notifyCalls[1].options.context)
+	tickUntil(function()
+		for i = markBaseline + 1, #requests do
+			if routeOf(requests[i].url) == "/reader/mark_story_hashes_as_read" then
+				return true
+			end
+		end
+		return false
+	end, 40)
+	local sawMarkRead = false
+	for i = markBaseline + 1, #requests do
+		if routeOf(requests[i].url) == "/reader/mark_story_hashes_as_read" then
+			sawMarkRead = true
+		end
+	end
+	expect(sawMarkRead, "the Mark read action posts the read mark")
+
+	local toggledBefore = #toggledPanels
+	onNotifyAction("default", noctalia.notifyCalls[1].options.context)
+	local actionNav = noctalia.state.get("nb.nav")
+	expect(type(actionNav) == "table" and actionNav.target == "quick" and actionNav.kind == "focus" and actionNav.hash == "12:abc123", "the Open action navigates the quick panel to the story")
+	expect(toggledPanels[toggledBefore + 1] == "snowballons/newsblur:quick", "the Open action opens the quick panel")
 end
 
 print("")

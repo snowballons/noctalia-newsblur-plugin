@@ -108,13 +108,14 @@ rather than the whole row.
 | `sync_minutes` | `int` | `5` | How often unread counts refresh. The minimum is 1 minute. |
 | `mark_read_on_open` | `bool` | `true` | Mark a story read after the dwell in the reading view. Turn off to mark only with `m`. |
 | `show_badge` | `bool` | `true` | Show the unread count next to the bar glyph. |
-| `notifications` | `bool` | `false` | Reserved for the next release; no toasts are sent yet. |
+| `notifications` | `bool` | `false` | One toast when new Focus stories arrive: title and feed names only, with Open and Mark read actions. Never on the first sync after boot, sign-in or resume, and at most one toast per 30 minutes. |
 
 ## Notes
 
 - **Network.** The plugin talks only to the configured NewsBlur server:
   `/api/login`, `/api/logout`, `/reader/feeds`, `/reader/refresh_feeds`,
   `/reader/river_stories`, `/reader/feed/:id`, `/reader/starred_stories`,
+  `/reader/unread_story_hashes` and `/reader/mark_feed_as_read`,
   `/reader/mark_story_hashes_as_read`, `/reader/mark_story_hash_as_unread`,
   `/reader/mark_story_hash_as_starred`, `/reader/mark_story_hash_as_unstarred`,
   `/rss_feeds/original_text` and `/profile/is_premium`.
@@ -133,7 +134,7 @@ rather than the whole row.
 - **Rate limits.** One request is in flight at a time. A 429 pauses the whole
   plugin with exponential backoff (60 s, 2 min, 5 min, up to 15 min), shown as a
   countdown in the footer.
-- **Not in this release.** Notifications, training, feed management and
-  images are still to come.
+- **Not in this release.** Training, feed management and images are still
+  to come.
 - **Attribution.** Data from NewsBlur. This plugin is not affiliated with
   NewsBlur.
