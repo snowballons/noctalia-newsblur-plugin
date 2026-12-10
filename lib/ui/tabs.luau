@@ -1,8 +1,8 @@
 --!nonstrict
+--!nolint FunctionUnused
 -- lib/ui/tabs.luau
 -- Unread / Focus / Saved. Focus has no exact count until its first page loads,
 -- so it stays a bare label until then.
-local theme = require("./theme.luau")
 
 local M = {}
 

@@ -1,4 +1,5 @@
 --!nonstrict
+--!nolint FunctionUnused
 -- launcher.luau
 -- `/nb` — jump straight to a feed or a tab. Ranks the feed model the service
 -- already published; this entry never touches the network.

@@ -1,4 +1,5 @@
 --!nonstrict
+--!nolint FunctionUnused
 -- reader.luau
 -- Long form: the story list on the left, the article on the right. Selection
 -- previews after a short debounce; the article marks read after the same dwell

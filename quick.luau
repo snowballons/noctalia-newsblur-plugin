@@ -1,4 +1,5 @@
 --!nonstrict
+--!nolint FunctionUnused
 -- quick.luau
 -- The triage panel: a keyboard-first list, a reading view, a feed picker and
 -- the state cards. All network work belongs to the service; this entry only

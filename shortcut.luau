@@ -1,9 +1,9 @@
 --!nonstrict
+--!nolint FunctionUnused
 -- shortcut.luau
 -- Control-center tile: the unread state at a glance. Click opens the quick
 -- panel (right-click, like the bar widget, opens the reader). The tile is lit
 -- while there is unread news; it never talks to the network itself.
-local feedsLib = require("./lib/feeds.luau")
 
 local function paint(meta)
 	meta = type(meta) == "table" and meta or {}

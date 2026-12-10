@@ -1,4 +1,5 @@
 --!nonstrict
+--!nolint FunctionUnused
 -- service.luau
 -- The only entry that talks to NewsBlur. Owns the session cookie, the request
 -- scheduler (one in flight), the rate-limit pause, the snapshots on disk and the

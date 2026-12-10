@@ -1,10 +1,10 @@
 --!nonstrict
+--!nolint FunctionUnused
 -- auth.luau
 -- Dedicated sign-in panel. A stray click must not discard a password, so this
 -- panel does not dismiss on outside clicks; Escape still closes it (the host).
 local clientLib = require("./lib/client.luau")
 local signin = require("./lib/ui/signin.luau")
-local theme = require("./lib/ui/theme.luau")
 
 noctalia.setUpdateInterval(500)
 

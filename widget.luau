@@ -1,4 +1,5 @@
 --!nonstrict
+--!nolint FunctionUnused
 -- widget.luau
 -- Bar glyph with the unread count (ps + nt, never ng), plus a tooltip with the
 -- three counts and the honest sync status. Click opens the quick panel.
