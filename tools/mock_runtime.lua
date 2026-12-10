@@ -1,0 +1,746 @@
+--[[
+tools/mock_runtime.lua - offline harness for the NewsBlur plugin.
+
+Runs under stock Lua 5.4 (the sources stay in a portable subset):
+    lua5.4 tools/mock_runtime.lua
+
+It stubs noctalia.*, ui.*, panel, barWidget and the state channel, loads the
+real service/quick/auth/widget entries, and drives them exactly as the shell
+would. JSON is a sentinel round-trip (the runtime's own codec is not under
+test); the fixtures below are the payloads the real API returns.
+
+Covered: signed-out boot, cookie sign-in validation, feed normalization and
+counts, page load, Markdown conversion, optimistic read and save, queue flush,
+offline queue survival across a service restart, free-river paywall, 429 pause,
+silent authenticated:false expiry, and that every entry builds a render tree.
+]]
+
+local PLUGIN_DIR = (arg and arg[0] or "tools/mock_runtime.lua"):gsub("tools/mock_runtime.lua$", "")
+if PLUGIN_DIR == "" then
+	PLUGIN_DIR = "./"
+end
+
+local clock = 1796868000000
+
+-- The plugin reads os.time() for second stamps; drive it from the same fake
+-- clock so queue backoff is testable without sleeping.
+local realTime = os.time
+os.time = function(value)
+	if value ~= nil then
+		return realTime(value)
+	end
+	return math.floor(clock / 1000)
+end
+
+local failures = 0
+local checks = 0
+
+local function expect(condition, message)
+	checks = checks + 1
+	if condition then
+		print("  ok   " .. message)
+	else
+		failures = failures + 1
+		print("  FAIL " .. message)
+	end
+end
+
+-- ── state channel ───────────────────────────────────────────────
+local stateStore = {}
+local watchers = {}
+
+local function stateSet(key, value)
+	stateStore[key] = value
+	local watcher = watchers[key]
+	if watcher ~= nil then
+		watcher(value)
+	end
+end
+
+local function stateWatch(key, callback)
+	watchers[key] = callback
+end
+
+-- ── sentinel JSON + in-memory filesystem ────────────────────────
+local decodeMap = {}
+local encodeSeq = 0
+
+local json = {
+	encode = function(value)
+		encodeSeq = encodeSeq + 1
+		local token = "\1json" .. tostring(encodeSeq)
+		decodeMap[token] = value
+		return token
+	end,
+	decode = function(text)
+		if type(text) ~= "string" then
+			return nil, "bad"
+		end
+		local value = decodeMap[text]
+		if value == nil then
+			return nil, "bad"
+		end
+		return value
+	end,
+}
+
+local files = {}
+local pluginData = "/data"
+
+local function pathEntries(prefix)
+	local result = {}
+	for path in pairs(files) do
+		if path:sub(1, #prefix) == prefix then
+			local rest = path:sub(#prefix + 1)
+			local first = rest:match("^([^/]+)")
+			if first ~= nil and not result[first] then
+				result[first] = true
+				table.insert(result, first)
+			end
+		end
+	end
+	return result
+end
+
+local fs = {
+	pluginDataDir = function()
+		return pluginData
+	end,
+	pluginDir = function()
+		return "."
+	end,
+	readFile = function(path)
+		return files[path]
+	end,
+	writeFile = function(path, contents)
+		files[path] = contents
+		return true
+	end,
+	renameFile = function(from, to)
+		files[to] = files[from]
+		files[from] = nil
+		return true
+	end,
+	removeFile = function(path)
+		files[path] = nil
+		return true
+	end,
+	fileExists = function(path)
+		return files[path] ~= nil
+	end,
+	fileInfo = function(path)
+		if files[path] == nil then
+			return nil, "missing"
+		end
+		return { size = #files[path], mtime = os.time(), isDir = false }
+	end,
+	listDir = function(path)
+		return pathEntries(path .. "/")
+	end,
+	mkdirAll = function()
+		return true
+	end,
+}
+
+-- ── fixtures ────────────────────────────────────────────────────
+local fixtures = {}
+
+local function resetFixtures()
+	fixtures = {
+		feeds = {
+			authenticated = true,
+			user_id = 42,
+			user_profile = { username = "alice" },
+			starred_count = 9,
+			feeds = {
+				["12"] = {
+					id = 12,
+					feed_title = "Phoronix",
+					feed_address = "https://phoronix.com/feed",
+					ps = 3,
+					nt = 2,
+					ng = 4,
+					active = true,
+					updated_seconds_ago = 180,
+				},
+				["34"] = {
+					id = 34,
+					feed_title = "Lobsters",
+					feed_address = "https://lobste.rs/rss",
+					ps = 1,
+					nt = 1,
+					ng = 0,
+					active = true,
+					updated_seconds_ago = 300,
+				},
+			},
+			folders = { { Tech = { 12, { AI = { 34 } } } } },
+		},
+		premium = { code = 1, is_premium = true, is_premium_archive = false },
+		river = {
+			authenticated = true,
+			code = 1,
+			has_more = false,
+			stories = {
+				{
+					story_hash = "12:abc123",
+					story_title = "Wayland adds fractional scaling",
+					story_feed_id = 12,
+					story_timestamp = tostring(1796867000),
+					read_status = 0,
+					score = 1,
+					story_permalink = "https://phoronix.com/story",
+					story_content = "<h1>Wayland</h1><script>alert(1)</script><p>Text &amp; more</p><ul><li>One</li></ul>",
+					story_tags = { "wayland" },
+				},
+				{
+					story_hash = "34:def456",
+					story_title = "A tour of Luau type checking",
+					story_feed_id = 34,
+					story_timestamp = tostring(1796865000),
+					read_status = 0,
+					score = 0,
+					story_permalink = "https://lobste.rs/s/1",
+					story_content = "<p>Second story</p>",
+					story_tags = {},
+				},
+			},
+		},
+		refresh = {
+			authenticated = true,
+			feeds = {
+				["12"] = { ps = 2, nt = 2, ng = 4, feed_title = "Phoronix", active = true },
+				["34"] = { ps = 1, nt = 1, ng = 0, feed_title = "Lobsters", active = true },
+			},
+		},
+		mark = { code = 1, story_hashes = { "12:abc123" } },
+		star = { code = 1, starred_count = 10 },
+		status = nil,
+	}
+end
+
+resetFixtures()
+
+-- ── HTTP mock ───────────────────────────────────────────────────
+local requests = {}
+local netDown = false
+local forcedStatus = nil
+
+local function routeOf(url)
+	local path = url:gsub("^https?://[^/]+", "")
+	return path:match("^[^?]+") or path
+end
+
+local function responseFor(url)
+	local path = routeOf(url)
+	if path == "/reader/feeds" then
+		return 200, fixtures.feeds
+	elseif path == "/reader/river_stories" then
+		return 200, fixtures.river
+	end
+	if path:match("^/reader/feed/") then
+		return 200, fixtures.river
+	end
+	if path == "/reader/refresh_feeds" then
+		return 200, fixtures.refresh
+	elseif path == "/reader/starred_stories" then
+		return 200, { authenticated = true, stories = {}, feeds = {} }
+	elseif path == "/reader/mark_story_hashes_as_read" then
+		return 200, fixtures.mark
+	elseif path == "/reader/mark_story_hash_as_unread" then
+		return 200, fixtures.mark
+	elseif path:match("^/reader/mark_story_hash_as_star") then
+		return 200, fixtures.star
+	elseif path == "/reader/mark_story_hash_as_unstarred" then
+		return 200, fixtures.star
+	elseif path == "/profile/is_premium" then
+		return 200, fixtures.premium
+	elseif path == "/rss_feeds/original_text" then
+		return 200, {
+			authenticated = true,
+			story_hash = "12:abc123",
+			original_text = "<h2>Extracted</h2><p>" .. string.rep("Full text body. ", 12) .. "</p>",
+			failed = false,
+		}
+	elseif path == "/api/logout" then
+		return 200, { code = 1 }
+	end
+	return 404, { code = -1, message = "not found" }
+end
+
+-- ── noctalia stub ───────────────────────────────────────────────
+local cfg = {
+	server = "https://www.newsblur.com",
+	sync_minutes = 5,
+	mark_read_on_open = true,
+	show_badge = true,
+	notifications = false,
+}
+
+local notifications = {}
+local clipboard = nil
+local toggledPanels = {}
+local logLines = {}
+local updateInterval = nil
+
+local function tr(key, subst)
+	local text = key
+	if type(subst) == "table" then
+		for name, value in pairs(subst) do
+			text = text:gsub("{" .. name .. "}", tostring(value))
+		end
+	end
+	return text
+end
+
+noctalia = {
+	log = function(message)
+		logLines[#logLines + 1] = message
+	end,
+	getConfig = function(key)
+		return cfg[key]
+	end,
+	setUpdateInterval = function(ms)
+		updateInterval = ms
+	end,
+	nowMs = function()
+		return clock
+	end,
+	tr = tr,
+	trp = function(key, _, subst)
+		return tr(key, subst)
+	end,
+	commandExists = function(name)
+		return name == "chmod" or name == "curl" or name == "xdg-open"
+	end,
+	runAsync = function()
+		return true
+	end,
+	http = function(request, callback)
+		requests[#requests + 1] = request
+		if netDown then
+			callback({ ok = false, status = 0, body = "" })
+			return true
+		end
+		local status, data = responseFor(request.url)
+		if forcedStatus ~= nil then
+			status = forcedStatus
+			data = nil
+		end
+		local body = data ~= nil and json.encode(data) or ""
+		callback({ ok = status >= 200 and status < 300, status = status, body = body })
+		return true
+	end,
+	togglePanel = function(id)
+		toggledPanels[#toggledPanels + 1] = id
+	end,
+	notify = function(title)
+		notifications[#notifications + 1] = title
+	end,
+	notifyError = function(title)
+		notifications[#notifications + 1] = title
+	end,
+	copyToClipboard = function(text)
+		clipboard = text
+		return true
+	end,
+	getSetting = function()
+		return nil
+	end,
+	getenv = function()
+		return nil
+	end,
+	expandPath = function(path)
+		return path
+	end,
+	formatTime = function()
+		return ""
+	end,
+	timeFormat = function()
+		return ""
+	end,
+	dateFormat = function()
+		return ""
+	end,
+	isValidTimezone = function()
+		return true
+	end,
+	isDarkMode = function()
+		return true
+	end,
+	getColor = function()
+		return "#ffffff"
+	end,
+	fuzzyScore = function(pattern, text)
+		if pattern == "" then
+			return 1
+		end
+		if tostring(text):lower():find(tostring(pattern):lower(), 1, true) then
+			return 1
+		end
+		return nil
+	end,
+	state = {
+		set = stateSet,
+		get = function(key)
+			return stateStore[key]
+		end,
+		watch = stateWatch,
+	},
+	json = json,
+	string = {
+		trim = function(value)
+			return (tostring(value):gsub("^%s+", ""):gsub("%s+$", ""))
+		end,
+		urlEncode = function(value)
+			return (tostring(value):gsub("[^%w%-%_%.%~]", function(char)
+				return string.format("%%%02X", string.byte(char))
+			end))
+		end,
+		urlDecode = function(value)
+			return (tostring(value):gsub("%%(%x%x)", function(hex)
+				return string.char(tonumber(hex, 16))
+			end))
+		end,
+	},
+	readFile = fs.readFile,
+	writeFile = fs.writeFile,
+	renameFile = fs.renameFile,
+	removeFile = fs.removeFile,
+	fileExists = fs.fileExists,
+	fileInfo = fs.fileInfo,
+	listDir = fs.listDir,
+	mkdirAll = fs.mkdirAll,
+	pluginDir = fs.pluginDir,
+	pluginDataDir = fs.pluginDataDir,
+}
+
+-- ── ui stub ─────────────────────────────────────────────────────
+local ui = {}
+local function node(kind)
+	return function(props, children)
+		return { type = kind, props = props or {}, children = children or {} }
+	end
+end
+for _, kind in ipairs({
+	"column", "row", "scroll", "box", "label", "fillLabel", "markdown", "glyph",
+	"image", "separator", "spacer", "progress", "button", "graph", "input",
+	"select", "toggle", "slider", "dragSource", "dropZone", "pixelStream",
+	"colorPicker", "segmented",
+}) do
+	ui[kind] = node(kind)
+end
+
+_G.ui = ui
+
+local panelTree = nil
+local panelClosed = 0
+_G.panel = {
+	render = function(tree)
+		panelTree = tree
+	end,
+	close = function()
+		panelClosed = panelClosed + 1
+	end,
+	openContextMenu = function()
+		return false
+	end,
+	setNeedsFrameTick = function() end,
+	setWantsSecondTicks = function() end,
+}
+
+local widgetText = nil
+local widgetGlyphColor = nil
+local widgetTooltip = nil
+_G.barWidget = {
+	setGlyph = function() end,
+	setText = function(text)
+		widgetText = text
+	end,
+	setGlyphColor = function(role)
+		widgetGlyphColor = role
+	end,
+	setColor = function() end,
+	setTooltip = function(tooltip)
+		widgetTooltip = tooltip
+	end,
+	clearTooltip = function() end,
+	setVisible = function() end,
+	isVertical = function()
+		return false
+	end,
+}
+
+-- ── module loader ───────────────────────────────────────────────
+local moduleCache = {}
+
+local function loadModule(resolvedPath)
+	if moduleCache[resolvedPath] ~= nil then
+		return moduleCache[resolvedPath]
+	end
+	local handle = assert(io.open(PLUGIN_DIR .. resolvedPath, "r"), "cannot open " .. resolvedPath)
+	local source = handle:read("*a")
+	handle:close()
+	local dir = resolvedPath:match("^(.*)/") or "."
+	local prefix = 'local __dir = "' .. dir .. '"\nlocal require = function(p) return __load(__dir, p) end\n'
+	local chunk = assert(load(prefix .. source, resolvedPath))
+	local value = chunk()
+	moduleCache[resolvedPath] = value
+	return value
+end
+
+function __load(dir, path)
+	local resolved
+	if path:sub(1, 2) == "./" then
+		resolved = dir .. "/" .. path:sub(3)
+	else
+		resolved = dir .. "/" .. path
+	end
+	return loadModule(resolved)
+end
+
+local function loadEntry(name)
+	local handle = assert(io.open(PLUGIN_DIR .. name, "r"), "cannot open " .. name)
+	local source = handle:read("*a")
+	handle:close()
+	local prefix = 'local __dir = "."\nlocal require = function(p) return __load(__dir, p) end\n'
+	local chunk = assert(load(prefix .. source, name))
+	chunk()
+end
+
+-- Every entry defines its own update(); the harness keeps the service's, since
+-- panels are driven directly below.
+local activeUpdate = nil
+
+local function tick(times)
+	for _ = 1, times or 1 do
+		clock = clock + 1000
+		if activeUpdate ~= nil then
+			activeUpdate()
+		end
+	end
+end
+
+local function tickUntil(condition, maxTicks)
+	for _ = 1, maxTicks or 8 do
+		tick(1)
+		if condition() then
+			return true
+		end
+	end
+	return condition()
+end
+
+local function command(sender, op, args)
+	clock = clock + 1
+	stateSet("nb.cmd", { sender = sender, id = clock, op = op, args = args or {} })
+	tick(1)
+end
+
+local function metaState()
+	return stateStore["nb.meta"] or {}
+end
+
+local function feedState()
+	return stateStore["nb.feeds"] or {}
+end
+
+local function pageState()
+	return stateStore["nb.page.quick"] or {}
+end
+
+local function countFeeds(model)
+	local n = 0
+	for _ in pairs(model.feeds or {}) do
+		n = n + 1
+	end
+	return n
+end
+
+-- ── run ─────────────────────────────────────────────────────────
+print("service: signed-out boot")
+loadEntry("service.luau")
+activeUpdate = update
+expect(metaState().auth == "signed_out", "boots signed out without a session")
+expect(countFeeds(feedState()) == 0, "no feeds before sign-in")
+
+print("widget: signed out")
+loadEntry("widget.luau")
+expect(widgetText == "", "no count while signed out")
+expect(widgetGlyphColor == "on_surface_variant", "glyph is muted while signed out")
+
+print("auth: reject a silent authenticated:false payload")
+fixtures.feeds = { authenticated = false, feeds = { ["0:1"] = { ps = 9, nt = 9, feed_title = "dummy" } } }
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=bad" })
+expect(metaState().auth == "signed_out", "silent auth failure stays signed out")
+expect(countFeeds(feedState()) == 0, "dummy anonymous feeds are never published")
+
+print("auth: cookie sign-in and feed normalization")
+resetFixtures()
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=good" })
+expect(metaState().auth == "signed_in", "signed in after validation")
+expect(metaState().counts.unread == 7, "unread total is ps + nt (7)")
+expect(metaState().counts.saved == 9, "saved count comes from starred_count")
+expect(countFeeds(feedState()) == 2, "two feeds normalized")
+expect(#(feedState().folders or {}) == 2, "nested folders flattened")
+local folders = feedState().folders or {}
+expect(folders[1].unread == 7 and folders[2].unread == 2, "folder unread aggregates descendants")
+loadEntry("widget.luau")
+expect(widgetText == "7", "widget shows the unread count")
+
+print("page: unread river")
+command("quick", "page.load", { kind = "unread" })
+local page = pageState()
+expect(#page.stories == 2, "two stories published")
+expect(page.stories[1].hash == "12:abc123", "story_hash is the handle")
+expect(page.stories[1].feedTitle == "Phoronix", "feed title resolved")
+expect(page.hasMore == false, "has_more false respected")
+expect(page.paywall == false, "no paywall on a premium river")
+
+print("story: markdown without HTML")
+command("quick", "story.load", { hash = "12:abc123" })
+local article = stateStore["nb.article.quick"] or {}
+expect(type(article.markdown) == "string" and #article.markdown > 0, "article markdown published")
+expect(not article.markdown:find("<", 1, true), "raw HTML never reaches ui.markdown")
+expect(article.markdown:find("# Wayland", 1, true) ~= nil, "headings converted")
+expect(article.markdown:find("Text & more", 1, true) ~= nil, "entities decoded")
+expect(article.markdown:find("script", 1, true) == nil, "scripts stripped")
+
+print("read: optimistic count and queue flush")
+local beforeReads = #requests
+command("quick", "story.read", { hash = "12:abc123", score = 1, feedId = 12 })
+expect(metaState().counts.unread == 6, "unread decremented optimistically")
+expect(feedState().feeds[12].ps == 2, "score > 0 decrements ps")
+local sawReadPost = false
+for i = beforeReads + 1, #requests do
+	if routeOf(requests[i].url) == "/reader/mark_story_hashes_as_read" then
+		sawReadPost = true
+	end
+end
+expect(sawReadPost, "read mark sent to the server")
+expect(metaState().queue.reads == 0, "queue drained after a successful flush")
+
+print("save: optimistic count and server total")
+command("quick", "story.save", { hash = "12:abc123" })
+expect(metaState().counts.saved == 10, "saved count incremented")
+tickUntil(function()
+	return (metaState().queue or {}).stars == 0
+end, 5)
+expect(metaState().queue.stars == 0, "star queue drained")
+expect(pageState().stories[1].starred == true, "row shows the saved marker")
+
+print("offline: marks survive a service restart")
+netDown = true
+command("quick", "story.read", { hash = "34:def456", score = 0, feedId = 34 })
+tick(2) -- the write bucket spaces requests out
+expect(metaState().offline == true, "offline reported")
+expect(metaState().queue.reads == 1, "unread mark queued offline")
+expect(metaState().counts.unread == 5, "count still updated locally")
+local queuedBefore = metaState().queue.reads
+
+-- Restart the service VM: caches and queue reload from disk, network is still
+-- down. The unsent mark must still be there.
+watchers = {}
+stateStore["nb.cmd"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+expect(metaState().queue.reads == queuedBefore, "queued mark survived the restart")
+
+netDown = false
+tickUntil(function()
+	return (metaState().queue or {}).reads == 0
+end, 10)
+expect(metaState().queue.reads == 0, "queue flushed after reconnect")
+expect(metaState().offline == false, "offline flag cleared after a good request")
+
+print("free account: river paywall")
+resetFixtures()
+fixtures.premium = { code = 1, is_premium = false }
+fixtures.river = {
+	authenticated = true,
+	code = 0,
+	message = "The full River of News is a premium feature.",
+	has_more = false,
+	stories = {
+		{ story_hash = "12:f1", story_title = "One", story_feed_id = 12, story_timestamp = tostring(1796867000), read_status = 0, score = 0 },
+		{ story_hash = "12:f2", story_title = "Two", story_feed_id = 12, story_timestamp = tostring(1796866000), read_status = 0, score = 0 },
+		{ story_hash = "12:f3", story_title = "Three", story_feed_id = 12, story_timestamp = tostring(1796865000), read_status = 0, score = 0 },
+	},
+}
+command("quick", "page.load", { kind = "unread" })
+expect(pageState().paywall == true, "code 0 marks the paywall")
+expect(metaState().paywall == true, "paywall published to the panel")
+expect(#pageState().stories == 3, "the three free stories are still shown")
+
+print("rate limit: one pause, no storm")
+forcedStatus = 429
+local before = #requests
+command("quick", "sync.refresh", {})
+expect(metaState().status == "rate_limited", "rate limit surfaced")
+expect((metaState().retryAt or 0) > clock, "retry time in the future")
+tick(3)
+local during = #requests - before
+expect(during <= 2, "no request storm while paused (" .. tostring(during) .. ")")
+forcedStatus = nil
+
+print("silent auth failure on an existing session expires it")
+fixtures.feeds = { authenticated = false, feeds = {} }
+watchers = {}
+stateStore["nb.cmd"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+tick(2)
+expect(metaState().auth == "expired", "authenticated:false treated as expired")
+
+print("quick panel: render and keys")
+resetFixtures()
+fixtures.feeds = { authenticated = true, feeds = {}, folders = {} }
+watchers = {}
+stateStore["nb.cmd"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=good2" })
+fixtures.feeds = {
+	authenticated = true,
+	starred_count = 0,
+	feeds = { ["12"] = { id = 12, feed_title = "Phoronix", ps = 1, nt = 0, ng = 0, active = true } },
+	folders = {},
+}
+command("quick", "page.load", { kind = "unread" })
+
+loadEntry("quick.luau")
+local panelUpdate = update
+onOpen({})
+expect(panelTree ~= nil and panelTree.type == "column", "quick panel renders a tree")
+onKey("j", true)
+onKey("j", false)
+onKey("m", true)
+onKey("m", true) -- auto-repeat must latch
+onKey("m", false)
+panelUpdate()
+expect(panelTree ~= nil, "panel still renders after keys")
+onKey("s", true)
+onKey("s", false)
+panelUpdate()
+onKey("f", true)
+onKey("f", false)
+panelUpdate()
+onKey("h", true)
+onKey("h", false)
+panelUpdate()
+onClose()
+expect(panelClosed == 0, "panel closed through the host, not the entry")
+
+print("auth panel: render")
+loadEntry("auth.luau")
+local authUpdate = update
+onOpen({})
+expect(panelTree ~= nil, "auth panel renders a tree")
+authUpdate()
+onClose()
+
+print("")
+print(string.format("%d checks, %d failed", checks, failures))
+if failures > 0 then
+	os.exit(1)
+end
