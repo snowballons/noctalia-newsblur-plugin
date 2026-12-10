@@ -249,6 +249,8 @@ local function responseFor(url)
 		return 200, fixtures.mark
 	elseif path == "/reader/mark_story_hash_as_unread" then
 		return 200, fixtures.mark
+	elseif path == "/reader/mark_feed_as_read" then
+		return 200, { code = 1 }
 	elseif path:match("^/reader/mark_story_hash_as_star") then
 		return 200, fixtures.star
 	elseif path == "/reader/mark_story_hash_as_unstarred" then
@@ -793,6 +795,23 @@ local function findStoryRow(node)
 	return nil
 end
 
+local function findDestructiveButton(node)
+	if type(node) ~= "table" then
+		return nil
+	end
+	local props = node.props or {}
+	if node.type == "button" and props.variant == "destructive" and props.onClick ~= nil then
+		return node
+	end
+	for _, child in ipairs(node.children or {}) do
+		local hit = findDestructiveButton(child)
+		if hit ~= nil then
+			return hit
+		end
+	end
+	return nil
+end
+
 local function findNodeByKey(node, prefix)
 	if type(node) ~= "table" then
 		return nil
@@ -845,7 +864,7 @@ if menuButton ~= nil then
 			ids[item.id] = true
 		end
 	end
-	expect(ids.read and ids.save and ids.open, "menu offers read, save and open")
+	expect(ids.read and ids.save and ids.open and ids.copy and ids.older, "menu offers read, save, open, copy and mark-older")
 	expect(type(request.context) == "string" and request.context ~= "", "menu carries its story hash")
 
 	local target = nil
@@ -1030,6 +1049,61 @@ onClick()
 expect(toggledPanels[shortcutPanelsBefore + 1] == "snowballons/newsblur:quick", "tile click opens the quick panel")
 onRightClick()
 expect(toggledPanels[shortcutPanelsBefore + 2] == "snowballons/newsblur:reader", "tile right-click opens the reader")
+
+print("mark feed older: confirm then service call")
+command("quick", "page.load", { kind = "feed", feedId = 12 })
+local olderPage = pageState()
+expect(olderPage.kind == "feed" and olderPage.feedId == 12, "feed page loaded for the mark-older test")
+local olderTarget = nil
+for _, story in ipairs(olderPage.stories or {}) do
+	if story.feedId == 12 then
+		olderTarget = story
+	end
+end
+expect(olderTarget ~= nil, "a story from feed 12 is on the page")
+if olderTarget ~= nil then
+	local feed12 = feedState().feeds["12"]
+	local unreadBefore = (feed12.ps or 0) + (feed12.nt or 0)
+	command("quick", "page.load", { kind = "feed", feedId = 12 })
+	tick(1)
+	onOpen({})
+	onStoryMenuAction("older", olderTarget.hash)
+	local confirmButton = findDestructiveButton(panelTree)
+	expect(confirmButton ~= nil, "choosing mark older asks for confirmation")
+	expect((feedState().feeds["12"].unread or 0) == unreadBefore, "no mark happens before the confirm")
+	if confirmButton ~= nil then
+		-- The service refreshes counts right after a successful mark; model
+		-- the server now reporting this feed as read.
+		fixtures.refresh.feeds["12"] = { ps = 0, nt = 0, ng = 4, feed_title = "Phoronix", active = true }
+		local requestsBeforeConfirm = #requests
+		confirmButton.props.onClick()
+		local sawMarkFeed = false
+		for i = requestsBeforeConfirm + 1, #requests do
+			if routeOf(requests[i].url) == "/reader/mark_feed_as_read" then
+				sawMarkFeed = true
+			end
+		end
+		expect(sawMarkFeed, "confirm posts mark_feed_as_read")
+		expect(tickUntil(function()
+			return feedState().feeds["12"] ~= nil and feedState().feeds["12"].unread == 0
+		end, 8), "the service zeroes the feed count on success")
+	end
+end
+
+onKey("h", true)
+onKey("h", false)
+
+local menuTarget = nil
+for _, story in ipairs(pageState().stories or {}) do
+	if type(story.url) == "string" then
+		menuTarget = story
+	end
+end
+if menuTarget ~= nil then
+	local clipBefore = clipboard
+	onStoryMenuAction("copy", menuTarget.hash)
+	expect(clipboard == menuTarget.url, "copy menu item puts the story link on the clipboard")
+end
 
 print("")
 print(string.format("%d checks, %d failed", checks, failures))

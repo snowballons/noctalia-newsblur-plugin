@@ -33,6 +33,7 @@ local pickerQuery = ""
 local dwell = nil -- { hash, at, sent }
 local lastClick = nil -- { hash, at } for the select-then-open gesture
 local pendingHash = nil -- story to select once a navigation's page arrives
+local confirmOlder = nil -- { feedId, title, count, cutoff, sent } while confirming
 
 local render
 
@@ -46,7 +47,17 @@ local function requestRender()
 	end
 end
 
-local client = clientLib.new("quick", function(msg)
+local client = clientLib.new("quick", function(msg, op)
+	if op == "feed.markOlder" and confirmOlder ~= nil then
+		if msg.ok == true then
+			confirmOlder = nil
+			if mode == "confirm" then
+				mode = "list"
+			end
+		else
+			confirmOlder.sent = false
+		end
+	end
 	if msg.ok ~= true and type(msg.error) == "string" and msg.error ~= "" then
 		if msg.error == "credentials" then
 			noctalia.notifyError(noctalia.tr("status.expired"), noctalia.tr("error.unauthorized"))
@@ -207,6 +218,41 @@ local function findStory(hash)
 	return nil
 end
 
+local function askMarkFeedOlder(story)
+	if story == nil or story.feedId == nil or not signedIn() then
+		return
+	end
+	local feed = feedsLib.get(feedModel, story.feedId)
+	local count = feed ~= nil and (feed.unread or 0) or 0
+	if count <= 0 then
+		return
+	end
+	confirmOlder = {
+		feedId = story.feedId,
+		title = feed ~= nil and feed.title or story.feedTitle,
+		count = count,
+		cutoff = os.time(),
+		sent = false,
+	}
+	mode = "confirm"
+	requestRender()
+end
+
+local function doMarkFeedOlder()
+	if confirmOlder == nil or confirmOlder.sent then
+		return
+	end
+	confirmOlder.sent = true
+	client.send("feed.markOlder", { feedId = confirmOlder.feedId, cutoff = confirmOlder.cutoff })
+	requestRender()
+end
+
+local function cancelMarkFeedOlder()
+	confirmOlder = nil
+	mode = "list"
+	requestRender()
+end
+
 -- panel.openContextMenu draws at the pointer that fired onRightClick, so this
 -- must run inside that callback.
 local function openStoryMenu(story)
@@ -222,6 +268,16 @@ local function openStoryMenu(story)
 			{
 				id = "save",
 				label = story.starred and noctalia.tr("story.unsave") or noctalia.tr("story.save"),
+			},
+			{
+				id = "older",
+				label = noctalia.tr("feed.mark_older"),
+				enabled = story.feedId ~= nil and feedsLib.get(feedModel, story.feedId) ~= nil and (feedsLib.get(feedModel, story.feedId).unread or 0) > 0,
+			},
+			{
+				id = "copy",
+				label = noctalia.tr("story.copy_link"),
+				enabled = type(story.url) == "string" and story.url ~= "",
 			},
 			{ kind = "separator" },
 			{
@@ -252,6 +308,12 @@ function onStoryMenuAction(actionId, context)
 		story.starred = saving
 		if article.hash == story.hash then
 			article.starred = saving
+		end
+	elseif actionId == "older" then
+		askMarkFeedOlder(story)
+	elseif actionId == "copy" then
+		if type(story.url) == "string" and story.url ~= "" then
+			noctalia.copyToClipboard(story.url, "text/plain")
 		end
 	elseif actionId == "open" then
 		if type(story.url) == "string" and story.url:match("^https?://") and noctalia.commandExists("xdg-open") then
@@ -534,12 +596,56 @@ local function helpBody()
 	})
 end
 
+local function confirmOlderBody()
+	if confirmOlder == nil then
+		return listBody()
+	end
+	local title = confirmOlder.title or ""
+	local head = title ~= "" and (noctalia.tr("feed.mark_older_title") .. " — " .. title)
+		or noctalia.tr("feed.mark_older_title")
+	return ui.column({ gap = 10, padding = theme.pad, flexGrow = 1, align = "center", justify = "center" }, {
+		ui.glyph({ name = "check", size = 22, color = theme.muted }),
+		ui.label({
+			text = head,
+			fontSize = theme.titleSize,
+			fontWeight = "medium",
+			textAlign = "center",
+			maxLines = 2,
+		}),
+		ui.label({
+			text = noctalia.tr("feed.mark_older_body", { count = confirmOlder.count }),
+			fontSize = theme.metaSize,
+			color = theme.muted,
+			textAlign = "center",
+			maxLines = 3,
+		}),
+		ui.row({ gap = 8, align = "center" }, {
+			ui.button({
+				text = confirmOlder.sent and noctalia.tr("feed.mark_older_pending") or noctalia.tr("feed.mark_older_title"),
+				variant = "destructive",
+				controlSize = "sm",
+				enabled = not confirmOlder.sent,
+				onClick = doMarkFeedOlder,
+			}),
+			ui.button({
+				text = noctalia.tr("help.close"),
+				variant = "ghost",
+				controlSize = "sm",
+				onClick = cancelMarkFeedOlder,
+			}),
+		}),
+	})
+end
+
 local function body()
 	if not signedIn() and meta.auth ~= "expired" then
 		return states.signedOut(signIn)
 	end
 	if meta.auth == "expired" then
 		return states.expired(signIn)
+	end
+	if mode == "confirm" then
+		return confirmOlderBody()
 	end
 	if mode == "help" then
 		return helpBody()
@@ -662,6 +768,12 @@ function onKey(chord, pressed)
 		end
 		return
 	end
+	if mode == "confirm" then
+		if chord == "h" then
+			cancelMarkFeedOlder()
+		end
+		return
+	end
 	if mode == "help" then
 		if chord == "h" then
 			backToList()
@@ -766,6 +878,7 @@ function onOpen(_context)
 	mode = "list"
 	selected = 1
 	pickerQuery = ""
+	confirmOlder = nil
 	cancelDwell()
 	forgetClick()
 	pendingHash = nil

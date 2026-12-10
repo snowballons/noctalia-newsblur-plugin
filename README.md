@@ -133,7 +133,7 @@ rather than the whole row.
 - **Rate limits.** One request is in flight at a time. A 429 pauses the whole
   plugin with exponential backoff (60 s, 2 min, 5 min, up to 15 min), shown as a
   countdown in the footer.
-- **Not in this release.** Notifications, mark-feed-older, training, feed
-  management and images are still to come.
+- **Not in this release.** Notifications, training, feed management and
+  images are still to come.
 - **Attribution.** Data from NewsBlur. This plugin is not affiliated with
   NewsBlur.

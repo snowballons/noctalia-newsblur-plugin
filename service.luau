@@ -1011,6 +1011,48 @@ handlers["queue.flush"] = function(args, sender, id)
 	reply(sender, id, true)
 end
 
+-- Mark every unread story in one feed older than `cutoff` as read. The panel
+-- confirms first; here we validate, call the server, then refresh counts so
+-- the optimistic zero is reconciled by the next poll.
+handlers["feed.markOlder"] = function(args, sender, id)
+	local feedId = tonumber(args.feedId)
+	local cutoff = tonumber(args.cutoff)
+	if feedId == nil or cutoff == nil or cutoff <= 0 then
+		reply(sender, id, false, "bad_args")
+		return
+	end
+	local feed = feedsLib.get(feedModel, feedId)
+	if feed == nil or (feed.unread or 0) <= 0 then
+		reply(sender, id, false, "nothing")
+		return
+	end
+
+	request(api.markFeedRead(feedId, cutoff), 15, "writes", function(result, ok, done)
+		done()
+		if not ok then
+			-- noteResult already published an honest status; nothing to roll back
+			-- because the feed counts were not touched yet.
+			reply(sender, id, false, result.kind)
+			return
+		end
+		feed.ps = 0
+		feed.nt = 0
+		feed.unread = 0
+		refreshUnreadTotal()
+		meta.status = "idle"
+		meta.message = nil
+		saveFeeds()
+		saveMeta()
+		publishMeta()
+		publishFeeds()
+		for _, view in ipairs(VIEWS) do
+			publishPage(view)
+		end
+		reply(sender, id, true)
+		jobRefresh()
+	end)
+end
+
 handlers["diag.ping"] = function(args, sender, id)
 	reply(sender, id, true)
 end
