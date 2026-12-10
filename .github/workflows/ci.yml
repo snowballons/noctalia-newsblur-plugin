@@ -22,6 +22,19 @@ jobs:
       - name: Run mock harness
         run: lua5.4 tools/mock_runtime.lua
 
+  luau-check:
+    name: Luau type/lint check
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install luau-analyze
+        run: bash tools/install_luau.sh
+
+      - name: Check all .luau files
+        run: bash tools/luau_check.sh
+
   lint:
     name: Plugin lint
     runs-on: ubuntu-latest
