@@ -31,18 +31,26 @@ local pickerQuery = ""
 
 local dwell = nil -- { hash, at, sent }
 
+local render
+
+-- Panels only get update() ticks after setWantsSecondTicks(true), and even then
+-- once a second, so anything the user does must repaint at once rather than
+-- wait for a tick. Renders are cheap: the host diffs the tree.
+local function requestRender()
+	dirty = true
+	if open then
+		render()
+	end
+end
+
 local client = clientLib.new("quick", function(msg)
 	if msg.ok ~= true and type(msg.error) == "string" and msg.error ~= "" then
 		if msg.error == "credentials" then
 			noctalia.notifyError(noctalia.tr("status.expired"), noctalia.tr("error.unauthorized"))
 		end
 	end
-	dirty = true
+	requestRender()
 end)
-
-local function requestRender()
-	dirty = true
-end
 
 local function selectedStory()
 	local list = page.stories or {}
@@ -98,13 +106,13 @@ local function openStory(story)
 	else
 		dwell = nil
 	end
-	dirty = true
+	requestRender()
 end
 
 local function backToList()
 	mode = "list"
 	cancelDwell()
-	dirty = true
+	requestRender()
 end
 
 local function toggleRead()
@@ -115,11 +123,11 @@ local function toggleRead()
 	if story.read then
 		client.send("story.unread", { hash = story.hash, score = story.score, feedId = story.feedId })
 		noteStoryRead(story, false)
-		dirty = true
+		requestRender()
 	else
 		client.send("story.read", { hash = story.hash, score = story.score, feedId = story.feedId })
 		noteStoryRead(story, true)
-		dirty = true
+		requestRender()
 	end
 end
 
@@ -130,7 +138,7 @@ local function markUnread()
 	end
 	client.send("story.unread", { hash = story.hash, score = story.score, feedId = story.feedId })
 	noteStoryRead(story, false)
-	dirty = true
+	requestRender()
 end
 
 local function toggleSave()
@@ -144,7 +152,7 @@ local function toggleSave()
 	if article.hash == story.hash then
 		article.starred = saving
 	end
-	dirty = true
+	requestRender()
 end
 
 local function openBrowser()
@@ -185,7 +193,7 @@ local function chooseFeed(feed)
 	pickerQuery = ""
 	selected = 1
 	client.send("page.load", { kind = "feed", feedId = feed.id, page = 1 })
-	dirty = true
+	requestRender()
 end
 
 local function chooseAll()
@@ -193,19 +201,19 @@ local function chooseAll()
 	pickerQuery = ""
 	selected = 1
 	client.send("page.load", { kind = "unread", page = 1 })
-	dirty = true
+	requestRender()
 end
 
 local function showPicker()
 	mode = "picker"
 	pickerQuery = ""
-	dirty = true
+	requestRender()
 end
 
 local function closePicker()
 	mode = "list"
 	pickerQuery = ""
-	dirty = true
+	requestRender()
 end
 
 local function syncNow()
@@ -216,7 +224,7 @@ local function syncNow()
 	if mode == "list" and page.kind ~= nil and page.fetchedAt ~= nil and page.fetchedAt > 0 then
 		client.send("page.load", { kind = page.kind, feedId = page.feedId, folderId = page.folderId, page = 1 })
 	end
-	dirty = true
+	requestRender()
 end
 
 local function switchTab(kind)
@@ -235,7 +243,7 @@ local function jumpFeed(direction)
 	while index >= 1 and index <= #list do
 		if list[index].feedId ~= current.feedId then
 			selected = index
-			dirty = true
+			requestRender()
 			return
 		end
 		index = index + direction
@@ -249,7 +257,7 @@ local function move(delta)
 	if delta > 0 and selected >= storiesCount() and page.hasMore == true and page.loading ~= true then
 		client.send("page.more", {})
 	end
-	dirty = true
+	requestRender()
 end
 
 local function openArticleAction(actionId)
@@ -274,7 +282,7 @@ local function openArticleAction(actionId)
 	elseif actionId == "t" then
 		fetchFullText()
 	end
-	dirty = true
+	requestRender()
 end
 
 -- ── pieces ──────────────────────────────────────────────────────
@@ -378,7 +386,7 @@ local function listBody()
 			if mode == "list" then
 				openStory(picked)
 			else
-				dirty = true
+				requestRender()
 			end
 		end)
 	end
@@ -400,7 +408,7 @@ local function pickerBody()
 		folders = {},
 		onQuery = function(text)
 			pickerQuery = text or ""
-			dirty = true
+			requestRender()
 		end,
 		onPickFeed = chooseFeed,
 		onPickAll = chooseAll,
@@ -443,8 +451,6 @@ local function footerHints()
 	end
 	return noctalia.tr("footer.hints")
 end
-
-local render
 
 function render()
 	if not open then
@@ -547,13 +553,13 @@ function onKey(chord, pressed)
 	elseif chord == "g" then
 		if mode == "list" then
 			selected = 1
-			dirty = true
+			requestRender()
 		end
 	elseif chord == "shift+g" then
 		if mode == "list" then
 			selected = storiesCount()
 			clampSelection()
-			dirty = true
+			requestRender()
 		end
 	elseif chord == "return" or chord == "space" then
 		if mode == "list" then
@@ -598,7 +604,10 @@ end
 function onOpen(_context)
 	open = true
 	noctalia.state.set("nb.open.quick", true)
+	-- update() drives the dwell timer and the command watchdog; panels only tick
+	-- after opting in, and at a fixed one-second cadence.
 	noctalia.setUpdateInterval(250)
+	panel.setWantsSecondTicks(true)
 
 	local currentMeta = noctalia.state.get("nb.meta")
 	if type(currentMeta) == "table" then

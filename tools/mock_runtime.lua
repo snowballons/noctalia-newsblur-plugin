@@ -717,6 +717,7 @@ fixtures.feeds = {
 	feeds = { ["12"] = { id = 12, feed_title = "Phoronix", ps = 1, nt = 0, ng = 0, active = true } },
 	folders = {},
 }
+command("quick", "sync.refresh", {})
 command("quick", "page.load", { kind = "unread" })
 
 loadEntry("quick.luau")
@@ -736,9 +737,40 @@ panelUpdate()
 onKey("f", true)
 onKey("f", false)
 panelUpdate()
+-- A click must repaint immediately. Panels only tick after an explicit
+-- setWantsSecondTicks opt-in, so a render deferred to update() would leave the
+-- panel stale until it was closed and reopened.
 onKey("h", true)
 onKey("h", false)
 panelUpdate()
+
+local function findStoryRow(node)
+	if type(node) ~= "table" then
+		return nil
+	end
+	local props = node.props or {}
+	local key = props.key
+	if type(key) == "string" and key:sub(1, 6) == "story:" and props.onClick ~= nil then
+		return node
+	end
+	for _, child in ipairs(node.children or {}) do
+		local hit = findStoryRow(child)
+		if hit ~= nil then
+			return hit
+		end
+	end
+	return nil
+end
+
+local row = findStoryRow(panelTree)
+expect(row ~= nil, "story rows carry a click handler")
+if row ~= nil then
+	local listTree = panelTree
+	row.props.onClick()
+	expect(panelTree ~= listTree, "a click repaints without update()")
+	expect(findStoryRow(panelTree) == nil, "the click opened the reading view")
+end
+
 onClose()
 expect(panelClosed == 0, "panel closed through the host, not the entry")
 

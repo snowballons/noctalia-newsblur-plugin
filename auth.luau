@@ -18,8 +18,15 @@ local errorText = nil
 local busy = false
 local dirty = false
 
+local render
+
+-- Panels repaint only from callbacks and update(); ticks are opt-in, so draw
+-- busy and error states right away instead of waiting for a tick.
 local function requestRender()
 	dirty = true
+	if open then
+		render()
+	end
 end
 
 local function errorFor(code)
@@ -94,7 +101,7 @@ local function submit()
 	requestRender()
 end
 
-function render()
+render = function()
 	if not open then
 		return
 	end
@@ -155,6 +162,8 @@ function onOpen(_context)
 		meta = current
 	end
 	mode = noctalia.commandExists("curl") and "password" or "cookie"
+	-- The watchdog in update() needs ticks; panels only tick after opting in.
+	panel.setWantsSecondTicks(true)
 	render()
 end
 
