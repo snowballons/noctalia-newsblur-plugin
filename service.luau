@@ -15,7 +15,7 @@ local storiesLib = require("./lib/stories.luau")
 
 noctalia.setUpdateInterval(1000)
 
-local VERSION = "0.1.0"
+local VERSION = "0.2.0"
 local SCHEMA = 1
 local PAGE_SIZE = 30
 local PAGE_MAX = 400
@@ -61,15 +61,30 @@ end
 local session = sessionLib.load()
 local meta = emptyMeta()
 local feedModel = feedsLib.empty()
-local pages = { quick = storiesLib.emptyPage("unread", noctalia.tr("tabs.unread")) }
-local article = {
-	schema = SCHEMA,
-	hash = nil,
-	title = nil,
-	markdown = nil,
-	loading = false,
-	error = nil,
+-- Each panel keeps its own page and article view so opening the reader never
+-- clobbers the quick panel's list (and vice versa).
+local VIEWS = { "quick", "reader" }
+local pages = {
+	quick = storiesLib.emptyPage("unread", noctalia.tr("tabs.unread")),
+	reader = storiesLib.emptyPage("unread", noctalia.tr("tabs.unread")),
 }
+
+local function emptyArticle()
+	return {
+		schema = SCHEMA,
+		hash = nil,
+		title = nil,
+		markdown = nil,
+		loading = false,
+		error = nil,
+	}
+end
+
+local articles = { quick = emptyArticle(), reader = emptyArticle() }
+
+local function viewOf(sender)
+	return sender == "reader" and "reader" or "quick"
+end
 local pageCache = {}
 local articleCache = {}
 -- Story HTML stays in the service VM: published summaries are small, and the
@@ -86,7 +101,7 @@ local pausedUntil = 0
 local rateFails = 0
 local offlineFails = 0
 local nextRefreshAt = 0
-local pageGen = 0
+local pageGen = { quick = 0, reader = 0 }
 local lastCmd = {}
 
 local BUCKET_MS = {
@@ -109,19 +124,21 @@ local function publishFeeds()
 	noctalia.state.set("nb.feeds", feedModel)
 end
 
-local function publishPage()
-	noctalia.state.set("nb.page.quick", pages.quick)
+local function publishPage(view)
+	noctalia.state.set("nb.page." .. view, pages[view])
 end
 
-local function publishArticle()
-	noctalia.state.set("nb.article.quick", article)
+local function publishArticle(view)
+	noctalia.state.set("nb.article." .. view, articles[view])
 end
 
 local function publishAll()
 	publishMeta()
 	publishFeeds()
-	publishPage()
-	publishArticle()
+	for _, view in ipairs(VIEWS) do
+		publishPage(view)
+		publishArticle(view)
+	end
 end
 
 -- ── persistence ─────────────────────────────────────────────────
@@ -355,7 +372,13 @@ local function titleFor(kind, feedId)
 end
 
 local function findStory(hash)
-	return storiesLib.find(pages.quick, hash)
+	for _, view in ipairs(VIEWS) do
+		local story = storiesLib.find(pages[view], hash)
+		if story ~= nil then
+			return story
+		end
+	end
+	return nil
 end
 
 local function rememberContent(hash, html)
@@ -467,7 +490,9 @@ local function queueFlush()
 				end
 				queueLib.save(q)
 				publishMeta()
-				publishPage()
+				for _, view in ipairs(VIEWS) do
+					publishPage(view)
+				end
 			end)
 		end,
 	})
@@ -539,45 +564,47 @@ local function jobFeeds()
 	end)
 end
 
-local function startPage(kind, feedId, folderId, pageNo, append)
-	pageGen = pageGen + 1
-	local gen = pageGen
+local function startPage(view, kind, feedId, folderId, pageNo, append)
+	pageGen[view] = pageGen[view] + 1
+	local gen = pageGen[view]
 	local key = pageKey(kind, feedId, folderId, pageNo)
+	local model = pages[view]
 
 	if not append then
 		local cached = pageCache[key]
 		if cached ~= nil then
-			pages.quick = cached
+			model = cached
 		else
 			local fresh = storiesLib.emptyPage(kind, titleFor(kind, feedId))
 			fresh.key = key
 			fresh.feedId = feedId
 			fresh.folderId = folderId
 			fresh.page = pageNo
-			pages.quick = fresh
+			model = fresh
 		end
+		pages[view] = model
 	end
-	pages.quick.loading = true
-	pages.quick.error = nil
-	publishPage()
+	model.loading = true
+	model.error = nil
+	publishPage(view)
 
 	request(api.page(kind, { page = pageNo, limit = PAGE_SIZE, feedId = feedId }), 20, kind == "saved" and "starred" or "stories", function(result, ok, done)
 		done()
-		if gen ~= pageGen then
+		if gen ~= pageGen[view] then
 			return
 		end
-		pages.quick.loading = false
+		model.loading = false
 		if not ok then
 			if result.kind == http.KIND.rate_limit then
-				pages.quick.error = noctalia.tr("error.rate_limit")
+				model.error = noctalia.tr("error.rate_limit")
 			elseif result.kind == http.KIND.not_found then
-				pages.quick.error = noctalia.tr("error.not_found")
+				model.error = noctalia.tr("error.not_found")
 			elseif result.kind == http.KIND.network then
-				pages.quick.error = noctalia.tr("error.network")
+				model.error = noctalia.tr("error.network")
 			else
-				pages.quick.error = result.message or noctalia.tr("error.server")
+				model.error = result.message or noctalia.tr("error.server")
 			end
-			publishPage()
+			publishPage(view)
 			return
 		end
 
@@ -590,32 +617,32 @@ local function startPage(kind, feedId, folderId, pageNo, append)
 		if flags.paywall then
 			meta.paywall = true
 		end
-		local merged = append and storiesLib.merge(pages.quick.stories or {}, list) or list
-		pages.quick.stories = merged
-		pages.quick.hasMore = flags.hasMore == true
-		pages.quick.paywall = flags.paywall == true or pages.quick.paywall == true
-		pages.quick.fetchedAt = noctalia.nowMs()
-		pages.quick.page = pageNo
-		pages.quick.kind = kind
-		pages.quick.feedId = feedId
-		pages.quick.folderId = folderId
-		pages.quick.title = titleFor(kind, feedId)
-		pages.quick.key = key
-		pages.quick.error = nil
-		pageCache[key] = pages.quick
+		local merged = append and storiesLib.merge(model.stories or {}, list) or list
+		model.stories = merged
+		model.hasMore = flags.hasMore == true
+		model.paywall = flags.paywall == true or model.paywall == true
+		model.fetchedAt = noctalia.nowMs()
+		model.page = pageNo
+		model.kind = kind
+		model.feedId = feedId
+		model.folderId = folderId
+		model.title = titleFor(kind, feedId)
+		model.key = key
+		model.error = nil
+		pageCache[key] = model
 		if kind == "focus" then
 			meta.counts.focus = #merged
 		end
 		savePages()
-		publishPage()
+		publishPage(view)
 		publishMeta()
 	end)
 	pump()
 end
 
-local function publishArticleFor(story, rawHtml)
+local function publishArticleFor(view, story, rawHtml)
 	local markdown = htmlLib.toMarkdown(rawHtml or "", story.url)
-	article = {
+	local article = {
 		schema = SCHEMA,
 		hash = story.hash,
 		title = story.title,
@@ -634,13 +661,14 @@ local function publishArticleFor(story, rawHtml)
 	}
 	articleCache[story.hash] = article
 	saveArticles()
-	publishArticle()
+	articles[view] = article
+	publishArticle(view)
 end
 
-local function openStory(hash)
+local function openStory(view, hash)
 	local story = findStory(hash)
 	if story == nil then
-		article = {
+		articles[view] = {
 			schema = SCHEMA,
 			hash = hash,
 			title = noctalia.tr("error.not_found"),
@@ -648,7 +676,7 @@ local function openStory(hash)
 			loading = false,
 			error = noctalia.tr("error.not_found"),
 		}
-		publishArticle()
+		publishArticle(view)
 		return
 	end
 
@@ -656,43 +684,45 @@ local function openStory(hash)
 	if cached ~= nil and type(cached.markdown) == "string" and cached.markdown ~= "" then
 		cached.read = story.read
 		cached.starred = story.starred
-		article = cached
-		publishArticle()
+		articles[view] = cached
+		publishArticle(view)
 		return
 	end
 
 	local content = contentCache[hash]
 	if type(content) == "string" and content ~= "" then
-		publishArticleFor(story, content)
+		publishArticleFor(view, story, content)
 		return
 	end
 
 	-- A restored page holds summaries only, so fetch this story's content once.
-	article = {
+	articles[view] = {
 		schema = SCHEMA,
 		hash = hash,
 		title = story.title,
 		loading = true,
 	}
-	publishArticle()
+	publishArticle(view)
 	request(api.byHash(hash), 25, "stories", function(result, ok, done)
 		done()
 		if not ok then
+			local article = articles[view]
 			article.loading = false
 			article.error = result.message or noctalia.tr("error.network")
-			publishArticle()
+			publishArticle(view)
 			return
 		end
 		local list = storiesLib.fromResponse(result.data, feedModel.feeds, os.time())
 		local fetched = list[1]
 		if fetched == nil then
+			local article = articles[view]
 			article.loading = false
 			article.error = noctalia.tr("error.not_found")
-			publishArticle()
+			publishArticle(view)
 			return
 		end
 		rememberContent(hash, fetched.content)
-		publishArticleFor(story, fetched.content)
+		publishArticleFor(view, story, fetched.content)
 	end)
 end
 
@@ -704,7 +734,15 @@ local function setRead(hash, readWanted, score, feedId)
 	if story.read == readWanted then
 		return
 	end
-	storiesLib.applyRead(pages.quick, hash, readWanted)
+	for _, view in ipairs(VIEWS) do
+		storiesLib.applyRead(pages[view], hash, readWanted)
+		local article = articles[view]
+		if article ~= nil and article.hash == hash then
+			article.read = readWanted
+			publishArticle(view)
+		end
+		publishPage(view)
+	end
 	adjustUnread(story, readWanted and -1 or 1)
 	queueLib.add(q, {
 		hash = hash,
@@ -714,7 +752,6 @@ local function setRead(hash, readWanted, score, feedId)
 	})
 	queueLib.save(q)
 	publishMeta()
-	publishPage()
 	queueFlush()
 end
 
@@ -726,13 +763,20 @@ local function setStar(hash, starred)
 	if story.starred == starred then
 		return
 	end
-	storiesLib.applyStar(pages.quick, hash, starred)
+	for _, view in ipairs(VIEWS) do
+		storiesLib.applyStar(pages[view], hash, starred)
+		local article = articles[view]
+		if article ~= nil and article.hash == hash then
+			article.starred = starred
+			publishArticle(view)
+		end
+		publishPage(view)
+	end
 	meta.counts.saved = math.max(0, (meta.counts.saved or 0) + (starred and 1 or -1))
 	feedModel.starredCount = meta.counts.saved
 	queueLib.add(q, { hash = hash, op = starred and "star" or "unstar", feedId = story.feedId })
 	queueLib.save(q)
 	publishMeta()
-	publishPage()
 	queueFlush()
 end
 
@@ -834,8 +878,10 @@ handlers["auth.logout"] = function(args, sender, id)
 	pageCache = {}
 	articleCache = {}
 	feedModel = feedsLib.empty()
-	pages = { quick = storiesLib.emptyPage("unread", noctalia.tr("tabs.unread")) }
-	article = { schema = SCHEMA, hash = nil, title = nil, markdown = nil, loading = false, error = nil }
+	for _, view in ipairs(VIEWS) do
+		pages[view] = storiesLib.emptyPage("unread", noctalia.tr("tabs.unread"))
+		articles[view] = emptyArticle()
+	end
 	meta = emptyMeta()
 	publishAll()
 	reply(sender, id, true)
@@ -860,22 +906,24 @@ handlers["page.load"] = function(args, sender, id)
 		kind = "unread"
 	end
 	local pageNo = math.max(1, math.min(PAGE_MAX, tonumber(args.page) or 1))
-	startPage(kind, args.feedId, args.folderId, pageNo, false)
+	startPage(viewOf(sender), kind, args.feedId, args.folderId, pageNo, false)
 	reply(sender, id, true)
 end
 
 handlers["page.more"] = function(args, sender, id)
-	if pages.quick.hasMore ~= true then
+	local view = viewOf(sender)
+	local model = pages[view]
+	if model.hasMore ~= true then
 		reply(sender, id, true)
 		return
 	end
-	local nextPage = math.min(PAGE_MAX, (pages.quick.page or 1) + 1)
-	startPage(pages.quick.kind or "unread", pages.quick.feedId, pages.quick.folderId, nextPage, true)
+	local nextPage = math.min(PAGE_MAX, (model.page or 1) + 1)
+	startPage(view, model.kind or "unread", model.feedId, model.folderId, nextPage, true)
 	reply(sender, id, true)
 end
 
 handlers["story.load"] = function(args, sender, id)
-	openStory(args.hash)
+	openStory(viewOf(sender), args.hash)
 	reply(sender, id, true)
 end
 
@@ -891,6 +939,7 @@ end
 
 -- Full text is a user action, never an auto-fetch: `t` in the reading view.
 handlers["story.original"] = function(args, sender, id)
+	local view = viewOf(sender)
 	local story = findStory(args.hash)
 	if story == nil then
 		reply(sender, id, false, "not_found")
@@ -898,8 +947,8 @@ handlers["story.original"] = function(args, sender, id)
 	end
 	local cached = articleCache[args.hash]
 	if cached ~= nil and cached.source == "original" and type(cached.markdown) == "string" and cached.markdown ~= "" then
-		article = cached
-		publishArticle()
+		articles[view] = cached
+		publishArticle(view)
 		reply(sender, id, true)
 		return
 	end
@@ -908,20 +957,20 @@ handlers["story.original"] = function(args, sender, id)
 		done()
 		if not ok then
 			-- Keep the feed content; the badge is enough to explain the miss.
-			article.message = noctalia.tr("error.full_text")
-			publishArticle()
+			articles[view].message = noctalia.tr("error.full_text")
+			publishArticle(view)
 			reply(sender, id, false, result.kind)
 			return
 		end
 		local data = result.data or {}
 		if data.failed == true or type(data.original_text) ~= "string" or #data.original_text < 100 then
-			article.message = noctalia.tr("error.full_text")
-			publishArticle()
+			articles[view].message = noctalia.tr("error.full_text")
+			publishArticle(view)
 			reply(sender, id, false, "failed")
 			return
 		end
 		local markdown = htmlLib.toMarkdown(data.original_text, story.url)
-		article = {
+		local article = {
 			schema = SCHEMA,
 			hash = args.hash,
 			title = story.title,
@@ -940,7 +989,8 @@ handlers["story.original"] = function(args, sender, id)
 		}
 		articleCache[args.hash] = article
 		saveArticles()
-		publishArticle()
+		articles[view] = article
+		publishArticle(view)
 		reply(sender, id, true)
 	end)
 end
@@ -1000,7 +1050,9 @@ if type(cachedPages) == "table" and type(cachedPages.views) == "table" then
 	pageCache = cachedPages.views
 	local cached = pageCache[pageKey("unread", nil, nil, 1)]
 	if cached ~= nil then
-		pages.quick = cached
+		for _, view in ipairs(VIEWS) do
+			pages[view] = cached
+		end
 	end
 end
 
@@ -1086,8 +1138,10 @@ function onConfigChanged()
 		pageCache = {}
 		articleCache = {}
 		feedModel = feedsLib.empty()
-		pages = { quick = storiesLib.emptyPage("unread", noctalia.tr("tabs.unread")) }
-		article = { schema = SCHEMA, hash = nil, title = nil, markdown = nil, loading = false, error = nil }
+		for _, view in ipairs(VIEWS) do
+			pages[view] = storiesLib.emptyPage("unread", noctalia.tr("tabs.unread"))
+			articles[view] = emptyArticle()
+		end
 		meta = emptyMeta()
 		meta.server = server
 		meta.auth = "signed_out"

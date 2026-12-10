@@ -8,7 +8,7 @@ panel, and a reading view, without opening a browser.
 | Field | Value |
 | --- | --- |
 | ID | `snowballons/newsblur` |
-| Entries | Bar widget: `button`; panels: `quick`, `auth`; service: `core` |
+| Entries | Bar widget: `button`; panels: `quick`, `reader`, `auth`; service: `core` |
 
 ## Requirements
 
@@ -26,10 +26,12 @@ Add the **NewsBlur** widget (`snowballons/newsblur:button`) to a bar. It shows
 the unread count, hides it when the count is zero, and shows `!` when the
 session has expired.
 
-Click the widget to open the quick panel, or from a terminal:
+Click the widget to open the quick panel, right-click it for the reader panel,
+or from a terminal:
 
 ```sh
 noctalia msg panel-toggle snowballons/newsblur:quick
+noctalia msg panel-toggle snowballons/newsblur:reader
 ```
 
 The first time, the panel offers **Sign in**. The sign-in panel has two tabs:
@@ -52,11 +54,46 @@ Quick panel keys:
 | `t` | Fetch NewsBlur's extracted full text |
 | `y` | Copy the story link |
 | `f` | Feed picker |
+| `r` | Open the reader panel at the selected story |
 | `1` / `2` / `3` | Unread / Focus / Saved |
 | `ctrl+r` | Sync now |
 
 Opening a story marks it read after about a second in the reading view.
 Moving the selection with `j`/`k` never marks anything.
+
+### Reader panel
+
+`r` in the quick panel promotes the selected story to the reader: the list on
+the left, the article on the right, 880 × 620. The widget's right-click opens
+it too. It keeps its own page and article state, so switching between the two
+panels never loses a list.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k` | Next / previous story; the preview follows after 200 ms |
+| `J` / `K` | Next / previous feed |
+| `Enter` | Mark the selected story read |
+| `m` / `u` | Toggle read / mark unread |
+| `s` | Toggle saved |
+| `t` | Fetch NewsBlur's extracted full text |
+| `o` | Open the original in the browser |
+| `y` | Copy the story link |
+| `f` | Feed picker |
+| `1` / `2` / `3` | Unread / Focus / Saved |
+| `ctrl+r` | Sync now |
+
+The article marks read after the preview has been on screen for about a second.
+The reader has no keyboard scrolling: `ui.scroll` exposes no programmatic
+scroll offset in this plugin API, so the article is scrolled with the pointer.
+
+### Mouse
+
+Rows are clickable. One click selects a row (and previews it in the reader); a
+second click on the same row within 400 ms opens it — the reading view in the
+quick panel, the browser in the reader. Each row ends in a `⋯` glyph: right-click
+it for **Mark read/unread**, **Save/Unsave** and **Browser**. The shell only
+raises `onRightClick` on a `ui.button`, so the glyph is the right-click target
+rather than the whole row.
 
 ## Settings
 
@@ -91,7 +128,7 @@ Moving the selection with `j`/`k` never marks anything.
 - **Rate limits.** One request is in flight at a time. A 429 pauses the whole
   plugin with exponential backoff (60 s, 2 min, 5 min, up to 15 min), shown as a
   countdown in the footer.
-- **Not in this release.** The reader panel, launcher provider, shortcut tile,
-  notifications, training, feed management and images are planned for 0.2.
+- **Not in this release.** The launcher provider, shortcut tile, notifications,
+  training, feed management and images are still to come.
 - **Attribution.** Data from NewsBlur. This plugin is not affiliated with
   NewsBlur.

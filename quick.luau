@@ -271,6 +271,21 @@ local function signIn()
 	noctalia.togglePanel("snowballons/newsblur:auth")
 end
 
+-- Promote the current story to the reader panel. The reader consumes nb.nav on
+-- open, so it lands on the same story without sharing this panel's page state.
+local function openReader()
+	local story = selectedStory()
+	if story == nil then
+		return
+	end
+	noctalia.state.set("nb.nav", {
+		kind = page.kind or "unread",
+		feedId = page.feedId,
+		hash = story.hash,
+	})
+	noctalia.togglePanel("snowballons/newsblur:reader")
+end
+
 local function openNewsBlur()
 	noctalia.runAsync({ "xdg-open", "https://www.newsblur.com" })
 end
@@ -680,6 +695,8 @@ function onKey(chord, pressed)
 		end
 	elseif chord == "f" then
 		showPicker()
+	elseif chord == "r" then
+		openReader()
 	elseif chord == "1" then
 		switchTab("unread")
 	elseif chord == "2" then

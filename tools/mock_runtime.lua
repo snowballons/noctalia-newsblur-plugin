@@ -845,6 +845,11 @@ if menuButton ~= nil then
 	end
 end
 
+onKey("r", true)
+onKey("r", false)
+expect(type(noctalia.state.get("nb.nav")) == "table" and noctalia.state.get("nb.nav").hash ~= nil, "r queues the reader navigation")
+expect(toggledPanels[#toggledPanels] == "snowballons/newsblur:reader", "r opens the reader panel")
+
 onClose()
 expect(panelClosed == 0, "panel closed through the host, not the entry")
 
@@ -855,6 +860,83 @@ onOpen({})
 expect(panelTree ~= nil, "auth panel renders a tree")
 authUpdate()
 onClose()
+
+print("reader panel: nav, preview, keys")
+noctalia.state.set("nb.nav", { kind = "unread", hash = "12:abc123" })
+loadEntry("reader.luau")
+local readerUpdate = update
+onOpen({})
+expect(panelTree ~= nil and panelTree.type == "column", "reader renders a tree")
+expect(noctalia.state.get("nb.nav") == nil, "reader consumes nb.nav")
+expect(stateStore["nb.page.quick"] ~= nil and stateStore["nb.page.reader"] ~= nil, "both panels keep their own page state")
+
+local function readerPage()
+	return stateStore["nb.page.reader"] or {}
+end
+
+local function readerArticle()
+	return stateStore["nb.article.reader"] or {}
+end
+
+local function pumpReader(times)
+	for _ = 1, times or 1 do
+		tick(1)
+		readerUpdate()
+	end
+end
+
+local function pumpReaderUntil(condition, times)
+	for _ = 1, times or 10 do
+		pumpReader(1)
+		if condition() then
+			return true
+		end
+	end
+	return condition()
+end
+
+expect(pumpReaderUntil(function()
+	return #(readerPage().stories or {}) == 2
+end), "reader page published on its own key")
+expect(pumpReaderUntil(function()
+	local loaded = readerArticle()
+	return loaded.hash == "12:abc123" and type(loaded.markdown) == "string" and #loaded.markdown > 0
+end), "reader previews the requested story")
+expect(findNodeByKey(panelTree, "article:") ~= nil, "article pane is rendered beside the list")
+expect(readerPage().stories[1].read == true, "preview reuses the page's read flag")
+
+onKey("j", true)
+onKey("j", false)
+expect(pumpReaderUntil(function()
+	return readerArticle().hash == "34:def456"
+end), "j previews the next story")
+pumpReader(2)
+expect(readerPage().stories[2].read == true, "the dwell marks the previewed story read")
+
+local savedBefore = metaState().counts.saved
+onKey("s", true)
+onKey("s", false)
+readerUpdate()
+expect(metaState().counts.saved == savedBefore + 1, "s saves in the reader")
+onKey("u", true)
+onKey("u", false)
+readerUpdate()
+expect(readerPage().stories[2].read == false, "u marks unread in the reader")
+
+local readerMenu = findNodeByKey(panelTree, "story-menu:")
+expect(readerMenu ~= nil, "reader rows expose the right-click target")
+if readerMenu ~= nil then
+	local menusBefore = #contextMenus
+	readerMenu.props.onRightClick()
+	expect(#contextMenus == menusBefore + 1, "right-click works in the reader")
+	local request = contextMenus[#contextMenus]
+	local commandsBefore = #commands
+	onReaderMenuAction("open", request.context)
+	expect(#commands == commandsBefore + 1 and commands[#commands][1] == "xdg-open", "reader menu opens the browser")
+end
+
+onClose()
+expect(noctalia.state.get("nb.open.reader") == false, "reader closed through the host")
 
 print("")
 print(string.format("%d checks, %d failed", checks, failures))

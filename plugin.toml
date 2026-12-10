@@ -1,6 +1,6 @@
 id = "snowballons/newsblur"
 name = "NewsBlur"
-version = "0.1.0"
+version = "0.2.0"
 plugin_api = 56
 author = "snowballons"
 license = "MIT"
@@ -80,6 +80,36 @@ capture_keys = [
     "s",
     "o",
     "t",
+    "y",
+    "f",
+    "r",
+    "1",
+    "2",
+    "3",
+    "ctrl+r",
+]
+
+[[panel]]
+id = "reader"
+entry = "reader.luau"
+width = 880
+height = 620
+placement = "floating"
+position = "center"
+keyboard_focus = "exclusive"
+dismiss_on_outside_click = true
+capture_keys = [
+    "j",
+    "k",
+    "shift+j",
+    "shift+k",
+    "return",
+    "h",
+    "m",
+    "u",
+    "s",
+    "t",
+    "o",
     "y",
     "f",
     "1",

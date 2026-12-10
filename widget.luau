@@ -87,3 +87,7 @@ end
 function onClick()
 	noctalia.togglePanel("snowballons/newsblur:quick")
 end
+
+function onRightClick()
+	noctalia.togglePanel("snowballons/newsblur:reader")
+end

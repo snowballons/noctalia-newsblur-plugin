@@ -84,7 +84,7 @@
   "paywall.choose_feed": "Choose feed",
 
   "help.title": "Keyboard",
-  "help.keys": "j/k move · J/K feed · g/G first/last · Enter/o open · h back · m read · u unread · s save · o browser (reading) · y copy link · f feeds · 1/2/3 tabs · ctrl+r sync",
+  "help.keys": "j/k move · J/K feed · g/G first/last · Enter/o open · h back · m read · u unread · s save · o browser (reading) · y copy link · f feeds · r reader · 1/2/3 tabs · ctrl+r sync",
   "help.close": "Close",
 
   "picker.title": "Feeds",
@@ -106,7 +106,10 @@
   "widget.tooltip.unknown": "—",
 
   "footer.hints": "j/k move · ↵/o open · m read · s save · f feeds",
-  "footer.hints_reading": "h back · m read · s save · o browser · y copy link",
+  "footer.hints_reading": "h back · r reader · m read · s save · o browser · y copy link",
+
+  "reader.empty": "Select a story to read",
+  "reader.hints": "j/k move · ↵ read · m read · s save · t text · o browser · y link · f feeds",
 
   "attribution": "Data from NewsBlur"
 }
