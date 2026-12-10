@@ -726,6 +726,25 @@ end, 10)
 expect(metaState().queue.reads == 0, "queue flushed after reconnect")
 expect(metaState().offline == false, "offline flag cleared after a good request")
 
+print("queue coalescing: read → unread → read leaves one read intent")
+-- lib/queue.luau M.add() coalesces by hash+class: the last intent for a
+-- dimension wins. Sending read, then unread, then read must leave exactly
+-- one read intent in the queue, not three.
+resetFixtures()
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=good4" })
+-- Take the network down so intents accumulate without flushing.
+netDown = true
+command("quick", "story.read",   { hash = "12:abc123", score = 1, feedId = 12 })
+command("quick", "story.unread", { hash = "12:abc123", score = 1, feedId = 12 })
+command("quick", "story.read",   { hash = "12:abc123", score = 1, feedId = 12 })
+tick(2)
+expect((metaState().queue or {}).reads == 1, "three flips coalesce to one read intent in the queue")
+-- Bring the network back up and confirm the single intent flushes cleanly.
+netDown = false
+tickUntil(function() return (metaState().queue or {}).reads == 0 end, 10)
+expect((metaState().queue or {}).reads == 0, "the single coalesced intent flushes on reconnect")
+resetFixtures()
+
 print("too_old: optimistic rollback on unread rejection")
 -- A story too old to mark unread: the server returns code -1 with a "too old"
 -- message. The service must roll back the optimistic count, drop the intent
