@@ -726,6 +726,28 @@ end, 10)
 expect(metaState().queue.reads == 0, "queue flushed after reconnect")
 expect(metaState().offline == false, "offline flag cleared after a good request")
 
+print("too_old: optimistic rollback on unread rejection")
+-- A story too old to mark unread: the server returns code -1 with a "too old"
+-- message. The service must roll back the optimistic count, drop the intent
+-- from the queue, and set meta.message so the UI can show the error.
+-- Note: the mock HTTP stub is synchronous, so the rollback completes within
+-- the same command() call. We verify the final settled state.
+resetFixtures()
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=good3" })
+-- Mark the story read first (succeeds) so its local read flag is true,
+-- allowing the subsequent story.unread to pass the same-state guard in setRead.
+command("quick", "story.read", { hash = "12:abc123", score = 1, feedId = 12 })
+tickUntil(function() return (metaState().queue or {}).reads == 0 end, 10)
+local unreadBefore = metaState().counts.unread
+-- Arm the too_old response for the unread endpoint.
+fixtures.mark = { code = -1, message = "Story is too old to mark as unread." }
+command("quick", "story.unread", { hash = "12:abc123", score = 1, feedId = 12 })
+tickUntil(function() return (metaState().queue or {}).reads == 0 end, 10)
+expect(metaState().counts.unread == unreadBefore, "count is back to pre-command value after too_old rollback")
+expect((metaState().queue or {}).reads == 0, "intent dropped from the queue after too_old")
+expect(type(metaState().message) == "string" and metaState().message ~= "", "error message set after too_old")
+resetFixtures()
+
 print("free account: river paywall")
 resetFixtures()
 fixtures.premium = { code = 1, is_premium = false }
