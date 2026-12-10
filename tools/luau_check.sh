@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# tools/luau_check.sh — run luau-analyze --check on every .luau source file
+# tools/luau_check.sh — run luau-analyze on every .luau source file
 #
 # §14.5 requires luau-analyze (not lua5.4 loadfile) for the release checklist.
+# The default luau-analyze mode runs both typechecking and linting.
 #
 # Usage:
 #   bash tools/luau_check.sh
@@ -22,7 +23,7 @@ if ! command -v "$ANALYZE" &>/dev/null; then
   exit 1
 fi
 
-echo "luau-analyze: $($ANALYZE --version 2>&1 | head -1)"
+echo "luau-analyze: $($ANALYZE 2>&1 | head -1 || true)"
 echo ""
 
 # Collect every .luau file in the package (excludes tools/ — mock_runtime.lua
@@ -39,18 +40,17 @@ if [[ ${#SOURCES[@]} -eq 0 ]]; then
 fi
 
 echo "Checking ${#SOURCES[@]} files…"
-FAILURES=0
 
-for FILE in "${SOURCES[@]}"; do
-  if ! "$ANALYZE" --check "$FILE" 2>&1; then
-    FAILURES=$((FAILURES + 1))
-  fi
-done
+# Run all files in a single luau-analyze invocation so .luaurc is picked up
+# from the repo root (the cwd). The default mode runs typecheck + lint.
+OUTPUT="$("$ANALYZE" --formatter=plain "${SOURCES[@]}" 2>&1 || true)"
 
-echo ""
-if [[ $FAILURES -eq 0 ]]; then
+if [[ -z "$OUTPUT" ]]; then
   echo "All files passed."
-else
-  echo "${FAILURES} file(s) had errors." >&2
-  exit 1
+  exit 0
 fi
+
+echo "$OUTPUT"
+echo ""
+echo "luau-analyze reported warnings/errors above." >&2
+exit 1
