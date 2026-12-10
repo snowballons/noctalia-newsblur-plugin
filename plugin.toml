@@ -125,6 +125,10 @@ prefix = "nb"
 glyph = "rss"
 debounce_ms = 200
 
+[[shortcut]]
+id = "tile"
+entry = "shortcut.luau"
+
 [[panel]]
 id = "auth"
 entry = "auth.luau"

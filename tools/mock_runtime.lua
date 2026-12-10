@@ -337,8 +337,9 @@ noctalia = {
 	togglePanel = function(id)
 		toggledPanels[#toggledPanels + 1] = id
 	end,
-	notify = function(title)
+	notify = function(title, body, options)
 		notifications[#notifications + 1] = title
+		noctalia.notifyCalls[#noctalia.notifyCalls + 1] = { title = title, body = body, options = options }
 	end,
 	notifyError = function(title)
 		notifications[#notifications + 1] = title
@@ -451,6 +452,22 @@ _G.panel = {
 	end,
 	setNeedsFrameTick = function() end,
 	setWantsSecondTicks = function() end,
+}
+
+local shortcutState = { label = nil, icon = nil, active = nil, enabled = nil }
+_G.shortcut = {
+	setLabel = function(text)
+		shortcutState.label = text
+	end,
+	setIcon = function(on)
+		shortcutState.icon = on
+	end,
+	setActive = function(active)
+		shortcutState.active = active
+	end,
+	setEnabled = function(enabled)
+		shortcutState.enabled = enabled
+	end,
 }
 
 local launcherQuery = nil
@@ -999,6 +1016,20 @@ expect(tickUntil(function()
 end), "the panel loaded the navigated feed")
 quickNavUpdate()
 onClose()
+
+print("shortcut: control-center tile")
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=good4" })
+expect((metaState().counts or {}).unread == 7, "service published unread for the tile")
+loadEntry("shortcut.luau")
+expect(shortcutState.label == "panel.quick.title", "tile is labelled NewsBlur via the quick panel title")
+expect(shortcutState.icon == "rss", "tile carries the rss glyph")
+expect(shortcutState.active == true, "tile lit while unread news is waiting")
+expect(shortcutState.enabled == true, "tile enabled while signed in")
+local shortcutPanelsBefore = #toggledPanels
+onClick()
+expect(toggledPanels[shortcutPanelsBefore + 1] == "snowballons/newsblur:quick", "tile click opens the quick panel")
+onRightClick()
+expect(toggledPanels[shortcutPanelsBefore + 2] == "snowballons/newsblur:reader", "tile right-click opens the reader")
 
 print("")
 print(string.format("%d checks, %d failed", checks, failures))

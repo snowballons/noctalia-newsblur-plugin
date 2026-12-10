@@ -8,7 +8,7 @@ panel, and a reading view, without opening a browser.
 | Field | Value |
 | --- | --- |
 | ID | `snowballons/newsblur` |
-| Entries | Bar widget: `button`; panels: `quick`, `reader`, `auth`; service: `core`; launcher: `feeds` |
+| Entries | Bar widget: `button`; panels: `quick`, `reader`, `auth`; service: `core`; launcher: `feeds`; shortcut: `tile` |
 
 ## Requirements
 
@@ -26,8 +26,9 @@ Add the **NewsBlur** widget (`snowballons/newsblur:button`) to a bar. It shows
 the unread count, hides it when the count is zero, and shows `!` when the
 session has expired.
 
-Click the widget to open the quick panel, right-click it for the reader panel,
-or from a terminal:
+Click the widget to open the quick panel, right-click it for the reader panel.
+The control-center tile does the same (click quick, right-click reader). From a
+terminal:
 
 ```sh
 noctalia msg panel-toggle snowballons/newsblur:quick
@@ -132,7 +133,7 @@ rather than the whole row.
 - **Rate limits.** One request is in flight at a time. A 429 pauses the whole
   plugin with exponential backoff (60 s, 2 min, 5 min, up to 15 min), shown as a
   countdown in the footer.
-- **Not in this release.** The launcher provider, shortcut tile, notifications,
-  training, feed management and images are still to come.
+- **Not in this release.** Notifications, mark-feed-older, training, feed
+  management and images are still to come.
 - **Attribution.** Data from NewsBlur. This plugin is not affiliated with
   NewsBlur.
