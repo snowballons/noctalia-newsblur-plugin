@@ -453,6 +453,16 @@ _G.panel = {
 	setWantsSecondTicks = function() end,
 }
 
+local launcherQuery = nil
+local launcherResults = {}
+_G.launcher = {
+	setResults = function(query, results)
+		launcherQuery = query
+		launcherResults = results or {}
+	end,
+	setQuery = function() end,
+}
+
 local widgetText = nil
 local widgetGlyphColor = nil
 local widgetTooltip = nil
@@ -862,7 +872,7 @@ authUpdate()
 onClose()
 
 print("reader panel: nav, preview, keys")
-noctalia.state.set("nb.nav", { kind = "unread", hash = "12:abc123" })
+noctalia.state.set("nb.nav", { target = "reader", kind = "unread", hash = "12:abc123" })
 loadEntry("reader.luau")
 local readerUpdate = update
 onOpen({})
@@ -937,6 +947,58 @@ end
 
 onClose()
 expect(noctalia.state.get("nb.open.reader") == false, "reader closed through the host")
+
+print("launcher: /nb feed search")
+resetFixtures()
+watchers = {}
+stateStore["nb.cmd"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=good3" })
+
+loadEntry("launcher.luau")
+onQuery("")
+expect(launcherQuery == "", "results echo the query")
+expect(launcherResults[1] ~= nil and launcherResults[1].id == "unread", "empty query lists the tabs first")
+expect(launcherResults[2].id == "focus" and launcherResults[3].id == "saved", "focus and saved follow")
+local sawFeed12 = false
+for _, result in ipairs(launcherResults) do
+	if result.id == "feed:12" then
+		sawFeed12 = true
+	end
+end
+expect(sawFeed12, "empty query lists feeds with unread")
+
+onQuery("pho")
+expect(#launcherResults == 1 and launcherResults[1].id == "feed:12", "fuzzy search narrows to one feed")
+
+onQuery("lob")
+expect(#launcherResults == 1 and launcherResults[1].id == "feed:34", "a second feed matches its own query")
+
+onQuery("zzz")
+expect(#launcherResults == 0, "no match returns an empty list")
+
+onActivate("feed:12")
+local nav = noctalia.state.get("nb.nav")
+expect(type(nav) == "table" and nav.kind == "feed" and nav.feedId == 12, "feed activation navigates to the feed")
+expect(toggledPanels[#toggledPanels] == "snowballons/newsblur:quick", "activation opens the quick panel")
+
+onActivate("saved")
+nav = noctalia.state.get("nb.nav")
+expect(type(nav) == "table" and nav.kind == "saved", "tab activation navigates to the tab")
+
+print("quick panel: launcher navigation")
+noctalia.state.set("nb.nav", { target = "quick", kind = "feed", feedId = 34 })
+loadEntry("quick.luau")
+local quickNavUpdate = update
+onOpen({})
+expect(noctalia.state.get("nb.nav") == nil, "the open panel consumes launcher navigation")
+expect(tickUntil(function()
+	local quickPage = pageState()
+	return quickPage.kind == "feed" and quickPage.feedId == 34
+end), "the panel loaded the navigated feed")
+quickNavUpdate()
+onClose()
 
 print("")
 print(string.format("%d checks, %d failed", checks, failures))

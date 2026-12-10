@@ -118,6 +118,13 @@ capture_keys = [
     "ctrl+r",
 ]
 
+[[launcher_provider]]
+id = "feeds"
+entry = "launcher.luau"
+prefix = "nb"
+glyph = "rss"
+debounce_ms = 200
+
 [[panel]]
 id = "auth"
 entry = "auth.luau"

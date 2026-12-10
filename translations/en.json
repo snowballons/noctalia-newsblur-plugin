@@ -93,6 +93,12 @@
   "picker.empty": "No feeds match.",
   "picker.folder": "Folder",
 
+  "launcher.unread_subtitle": "{count} unread",
+  "launcher.focus_subtitle": "Focus stories",
+  "launcher.saved_subtitle": "{count} saved",
+  "launcher.feed_subtitle": "{folder} · {count} unread",
+  "launcher.feed_subtitle_plain": "{count} unread",
+
   "article.reading_time": "{minutes} min read",
   "article.extracted": "Extracted text",
   "article.feed_source": "Feed",

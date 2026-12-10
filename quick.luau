@@ -32,6 +32,7 @@ local pickerQuery = ""
 
 local dwell = nil -- { hash, at, sent }
 local lastClick = nil -- { hash, at } for the select-then-open gesture
+local pendingHash = nil -- story to select once a navigation's page arrives
 
 local render
 
@@ -86,9 +87,9 @@ local function noteStoryRead(story, read)
 	end
 end
 
-local function loadPage(kind)
+local function loadPage(kind, feedId)
 	selected = 1
-	client.send("page.load", { kind = kind })
+	client.send("page.load", { kind = kind, feedId = feedId })
 	requestRender()
 end
 
@@ -279,6 +280,7 @@ local function openReader()
 		return
 	end
 	noctalia.state.set("nb.nav", {
+		target = "reader",
 		kind = page.kind or "unread",
 		feedId = page.feedId,
 		hash = story.hash,
@@ -594,6 +596,14 @@ noctalia.state.watch("nb.page.quick", function(value)
 		page = value
 		if page.loading ~= true then
 			clampSelection()
+			if pendingHash ~= nil then
+				for index, story in ipairs(page.stories or {}) do
+					if story.hash == pendingHash then
+						selected = index
+					end
+				end
+				pendingHash = nil
+			end
 		end
 		requestRender()
 	end
@@ -604,6 +614,25 @@ noctalia.state.watch("nb.article.quick", function(value)
 		article = value
 		requestRender()
 	end
+end)
+
+-- Launcher navigation while this panel is already open: apply it in place
+-- instead of toggling the panel closed. A reader promotion leaves it alone.
+noctalia.state.watch("nb.nav", function(value)
+	if type(value) ~= "table" or not open or value.target == "reader" then
+		return
+	end
+	noctalia.state.set("nb.nav", nil)
+	mode = "list"
+	pickerQuery = ""
+	cancelDwell()
+	forgetClick()
+	selected = 1
+	pendingHash = value.hash
+	if signedIn() then
+		client.send("page.load", { kind = value.kind or "unread", feedId = value.feedId, page = 1 })
+	end
+	requestRender()
 end)
 
 -- ── keys ────────────────────────────────────────────────────────
@@ -739,6 +768,20 @@ function onOpen(_context)
 	pickerQuery = ""
 	cancelDwell()
 	forgetClick()
+	pendingHash = nil
+
+	local nav = noctalia.state.get("nb.nav")
+	if type(nav) == "table" and nav.target ~= "reader" then
+		noctalia.state.set("nb.nav", nil)
+		mode = "list"
+		selected = 1
+		pendingHash = nav.hash
+		if signedIn() then
+			client.send("page.load", { kind = nav.kind or "unread", feedId = nav.feedId, page = 1 })
+		end
+		render()
+		return
+	end
 
 	if signedIn() then
 		local stale = page.fetchedAt == nil or page.fetchedAt == 0 or (noctalia.nowMs() - page.fetchedAt) > STALE_MS

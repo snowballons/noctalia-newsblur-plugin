@@ -638,8 +638,8 @@ function onOpen(_context)
 	pendingHash = nil
 
 	local nav = noctalia.state.get("nb.nav")
-	if type(nav) == "table" then
-		-- Consumed once: the launcher or quick panel asked for this target.
+	if type(nav) == "table" and nav.target == "reader" then
+		-- Consumed once: the quick panel promoted this story.
 		noctalia.state.set("nb.nav", nil)
 		pendingHash = nav.hash
 		loadPage(nav.kind or "unread", nav.feedId)
