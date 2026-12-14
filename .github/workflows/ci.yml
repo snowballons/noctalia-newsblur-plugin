@@ -30,7 +30,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install luau-analyze
-        run: bash tools/install_luau.sh
+        env:
+          LUAU_INSTALL_DIR: ${{ runner.temp }}/luau
+        run: |
+          bash tools/install_luau.sh
+          echo "${LUAU_INSTALL_DIR}" >> "$GITHUB_PATH"
 
       - name: Check all .luau files
         run: bash tools/luau_check.sh
