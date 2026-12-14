@@ -1,1 +1,6 @@
+.DS_Store
+*.tmp
+snapshot.json
+
 docs/
+ISSUES_ANALYSIS_AND_SOLUTIONS.md
