@@ -134,6 +134,12 @@ end
 -- spec: { server, path, method, query, form, cookie, protected }
 -- cb(result) runs once, with a classified result.
 function M.send(spec, cb)
+	-- Refuse anything but a plain HTTPS origin. This is the last guard before a
+	-- credential-bearing request leaves the process.
+	if type(spec.server) ~= "string" or not spec.server:match("^https://[^%s]+$") then
+		cb({ kind = M.KIND.server, status = 0, config = true })
+		return false
+	end
 	local method = spec.method or "GET"
 	local headers = M.headers(spec.cookie)
 	local body = nil

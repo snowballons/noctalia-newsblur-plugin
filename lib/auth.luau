@@ -12,19 +12,28 @@ local M = {}
 M.UA = http.UA
 M.DEFAULT_SERVER = "https://www.newsblur.com"
 
+-- Returns (server, nil) for a usable value, (DEFAULT_SERVER, nil) when the
+-- setting is blank, and (nil, "invalid_server") when it is not a plain HTTPS
+-- URL. Callers must not replace the nil case with the default: that would send
+-- a self-hosted user's credential to the hosted service.
 function M.normalizeServer(value)
-	local server = noctalia.string.trim(type(value) == "string" and value or "")
-	if server == "" then
-		return M.DEFAULT_SERVER
+	local raw = noctalia.string.trim(type(value) == "string" and value or "")
+	if raw == "" then
+		return M.DEFAULT_SERVER, nil
 	end
-	server = server:gsub("/+$", "")
-	if server:match("^http://") then
-		return nil
+	raw = raw:gsub("/+$", "")
+	local scheme, rest = raw:match("^(%a[%w+.-]*)://(.+)$")
+	if scheme == nil or scheme:lower() ~= "https" then
+		return nil, "invalid_server"
 	end
-	if not server:match("^https://") then
-		return nil
+	if rest == "" or rest:find("%s") then
+		return nil, "invalid_server"
 	end
-	return server
+	return "https://" .. rest, nil
+end
+
+function M.isHttps(server)
+	return type(server) == "string" and server:match("^https://[^%s]+$") ~= nil
 end
 
 function M.curlAvailable()
@@ -76,6 +85,10 @@ end
 -- Password sign-in through curl. cb(ok, result) where result is a session
 -- shaped table on success, or { error = kind, message = text } on failure.
 function M.loginPassword(server, username, password, cb)
+	if not M.isHttps(server) then
+		cb(false, { error = "bad_server" })
+		return
+	end
 	if not M.curlAvailable() then
 		cb(false, { error = "no_curl" })
 		return
@@ -180,6 +193,10 @@ end
 -- Validate a cookie against /reader/feeds. Success requires authenticated data
 -- and a real feed map; a 200 with the anonymous dummy user is a failure.
 function M.validateCookie(server, cookie, cb)
+	if not M.isHttps(server) then
+		cb(false, { kind = http.KIND.server, status = 0, config = true })
+		return
+	end
 	noctalia.http({
 		url = server .. "/reader/feeds?flat=false&include_favicons=false",
 		method = "GET",
@@ -201,6 +218,12 @@ function M.validateCookie(server, cookie, cb)
 end
 
 function M.logout(server, cookie, cb)
+	if not M.isHttps(server) then
+		if cb ~= nil then
+			cb()
+		end
+		return
+	end
 	noctalia.http({
 		url = server .. "/api/logout",
 		method = "POST",

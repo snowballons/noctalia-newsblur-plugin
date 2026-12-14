@@ -1309,6 +1309,29 @@ expect(focusHashesSeen["34:def456"] == nil, "the focus fallback drops the score<
 expect(focusPage.paywall ~= true, "a usable merged focus page is not paywalled")
 fixtures.riverPaywall = nil
 
+print("server config: invalid values are rejected, not replaced by the default")
+local authMod = __load(".", "./lib/auth.luau")
+expect(authMod.normalizeServer("") == authMod.DEFAULT_SERVER, "a blank server means the hosted default")
+local badServer, badReason = authMod.normalizeServer("http://self.example")
+expect(badServer == nil and badReason == "invalid_server", "plain HTTP is an error, not the default")
+local mixedCase = authMod.normalizeServer("HTTPS://self.example/")
+expect(mixedCase == "https://self.example", "the scheme is case-insensitive and trailing slashes are removed")
+
+cfg.server = "http://self.example"
+watchers = {}
+stateStore["nb.cmd"] = nil
+local requestsBeforeInvalid = #requests
+loadEntry("service.luau")
+activeUpdate = update
+expect(metaState().status == "error", "an invalid server publishes an error")
+expect(metaState().message == "error.server_config", "the error names the server setting")
+expect(#requests == requestsBeforeInvalid, "no request is made with an invalid server")
+local beforeBadSignIn = #requests
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=should-not-travel" })
+expect(#requests == beforeBadSignIn, "a sign-in attempt cannot send the cookie to a fallback host")
+expect(metaState().status == "error", "the sign-in attempt keeps the configuration error")
+cfg.server = "https://www.newsblur.com"
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then

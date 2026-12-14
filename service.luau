@@ -28,8 +28,10 @@ local function cfg(key)
 	return noctalia.getConfig(key)
 end
 
-local function serverUrl()
-	return authLib.normalizeServer(cfg("server")) or authLib.DEFAULT_SERVER
+-- (server, err). Blank means the hosted default; any other unusable value is
+-- an error, never a silent fallback to newsblur.com.
+local function configuredServer()
+	return authLib.normalizeServer(cfg("server"))
 end
 
 local function syncIntervalMs()
@@ -43,7 +45,7 @@ local function emptyMeta()
 	return {
 		schema = SCHEMA,
 		version = VERSION,
-		server = serverUrl(),
+		server = configuredServer(),
 		username = nil,
 		auth = "signed_out",
 		premium = nil,
@@ -154,6 +156,12 @@ local function publishAll()
 		publishPage(view)
 		publishArticle(view)
 	end
+end
+
+local function publishServerConfigError()
+	meta.status = "error"
+	meta.message = noctalia.tr("error.server_config")
+	publishMeta()
 end
 
 -- ── persistence ─────────────────────────────────────────────────
@@ -349,6 +357,12 @@ local function request(spec, priority, bucket, handler)
 				done()
 				return
 			end
+			local server = configuredServer()
+			if server == nil then
+				done()
+				publishServerConfigError()
+				return
+			end
 			local cookie = sessionLib.cookieHeader(session)
 			if cookie == nil then
 				done()
@@ -356,7 +370,7 @@ local function request(spec, priority, bucket, handler)
 				return
 			end
 			http.send({
-				server = serverUrl(),
+				server = server,
 				path = spec.path,
 				method = spec.method,
 				query = spec.query,
@@ -646,6 +660,12 @@ local function queueFlush()
 				done()
 				return
 			end
+			local server = configuredServer()
+			if server == nil then
+				done()
+				publishServerConfigError()
+				return
+			end
 			local nowS = os.time()
 			local readIntents = {}
 			local unreadIntent = nil
@@ -684,7 +704,7 @@ local function queueFlush()
 			end
 
 			http.send({
-				server = serverUrl(),
+				server = server,
 				path = spec.path,
 				method = spec.method,
 				query = spec.query,
@@ -780,7 +800,7 @@ local function jobFeeds()
 		feedModel = model
 		meta.auth = "signed_in"
 		meta.username = result.data.user_profile and result.data.user_profile.username or meta.username
-		meta.server = serverUrl()
+		meta.server = configuredServer()
 		meta.status = "idle"
 		meta.message = nil
 		meta.offline = false
@@ -1126,12 +1146,18 @@ end
 local handlers = {}
 
 handlers["auth.password"] = function(args, sender, id)
+	local server = configuredServer()
+	if server == nil then
+		publishServerConfigError()
+		reply(sender, id, false, "bad_server")
+		return
+	end
 	local previous = session
 	meta.auth = "signing_in"
 	meta.status = "syncing"
 	publishMeta()
 
-	authLib.loginPassword(serverUrl(), args.username, args.password, function(ok, result)
+	authLib.loginPassword(server, args.username, args.password, function(ok, result)
 		if not ok then
 			meta.auth = previous ~= nil and "signed_in" or "signed_out"
 			meta.status = "idle"
@@ -1142,7 +1168,7 @@ handlers["auth.password"] = function(args, sender, id)
 			return
 		end
 
-					authLib.validateCookie(serverUrl(), result.cookie, function(valid, validation)
+					authLib.validateCookie(server, result.cookie, function(valid, validation)
 			if not valid then
 				meta.auth = previous ~= nil and "signed_in" or "signed_out"
 				meta.status = "idle"
@@ -1156,6 +1182,7 @@ handlers["auth.password"] = function(args, sender, id)
 			session = result
 			sessionLib.save(session)
 			meta.auth = "signed_in"
+			meta.server = server
 			meta.username = session.username
 			meta.status = "idle"
 			meta.message = nil
@@ -1174,8 +1201,14 @@ handlers["auth.cookie"] = function(args, sender, id)
 		reply(sender, id, false, "missing_fields")
 		return
 	end
+	local server = configuredServer()
+	if server == nil then
+		publishServerConfigError()
+		reply(sender, id, false, "bad_server")
+		return
+	end
 
-	authLib.validateCookie(serverUrl(), value, function(valid, validation)
+	authLib.validateCookie(server, value, function(valid, validation)
 		if not valid then
 			meta.auth = "signed_out"
 			meta.status = "error"
@@ -1191,7 +1224,7 @@ handlers["auth.cookie"] = function(args, sender, id)
 		notificationState.focusPs = nil
 		session = {
 			schema = sessionLib.SCHEMA,
-			server = serverUrl(),
+			server = server,
 			username = data.user_profile and data.user_profile.username or data.username,
 			cookie = value,
 			userId = data.user_id,
@@ -1201,7 +1234,7 @@ handlers["auth.cookie"] = function(args, sender, id)
 		meta = emptyMeta()
 		meta.auth = "signed_in"
 		meta.username = session.username
-		meta.server = serverUrl()
+		meta.server = server
 		meta.status = "idle"
 		publishAll()
 		reply(sender, id, true)
@@ -1463,20 +1496,27 @@ if type(cachedMeta) == "table" then
 	restoreSeenFocusHashes(cachedMeta.seenFocusHashes)
 end
 
-meta.server = serverUrl()
+local restoreServer = configuredServer()
+meta.server = restoreServer
 refreshUnreadTotal()
 
 if session ~= nil then
-	meta.auth = "signed_in"
-	meta.username = session.username or meta.username
-	meta.status = "idle"
+	if restoreServer == nil then
+		meta.auth = "signed_out"
+		meta.status = "error"
+		meta.message = noctalia.tr("error.server_config")
+	else
+		meta.auth = "signed_in"
+		meta.username = session.username or meta.username
+		meta.status = "idle"
+	end
 else
 	meta.auth = "signed_out"
 end
 
 publishAll()
 
-if session ~= nil then
+if session ~= nil and restoreServer ~= nil then
 	jobFeeds()
 	nextRefreshAt = noctalia.nowMs() + syncIntervalMs()
 	queueLib.save(q)
@@ -1522,7 +1562,12 @@ function update()
 end
 
 function onConfigChanged()
-	local server = serverUrl()
+	local server = configuredServer()
+	if server == nil then
+		meta.server = nil
+		publishServerConfigError()
+		return
+	end
 	if session ~= nil and meta.server ~= nil and server ~= meta.server then
 		session = nil
 		sessionLib.remove()
@@ -1542,6 +1587,9 @@ function onConfigChanged()
 		return
 	end
 	meta.server = server
+	if session ~= nil then
+		meta.auth = "signed_in"
+	end
 	nextRefreshAt = noctalia.nowMs() + 1000
 	publishMeta()
 end
