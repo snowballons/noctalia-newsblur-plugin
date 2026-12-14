@@ -1375,6 +1375,36 @@ expect(files["/data/session.json"] == nil, "the stale session is deleted at star
 expect(files["/data/feeds.json"] == nil and files["/data/queue.json"] == nil, "feeds and queued marks from the old server are cleared")
 cfg.server = "https://www.newsblur.com"
 
+print("queue identity: an old acknowledgment cannot delete a newer intent")
+local queueMod = __load(".", "./lib/queue.luau")
+local queue = queueMod.empty()
+local firstRead = { hash = "12:abc123", op = "read", feedId = 12, score = 1 }
+queueMod.add(queue, firstRead)
+local newerUnread = { hash = "12:abc123", op = "unread", feedId = 12, score = 1 }
+queueMod.add(queue, newerUnread)
+expect(firstRead.id ~= newerUnread.id, "a replacement gets a fresh id")
+expect(queueMod.pending(queue).reads == 1, "the pair still coalesces to one intent")
+queueMod.ack(queue, firstRead)
+expect(queueMod.pending(queue).reads == 1, "acking the old read keeps the newer unread")
+expect(queueMod.due(queue, "read", os.time() + 1000, 10)[1].id == newerUnread.id, "the surviving intent is the unread")
+
+local oldStar = { hash = "12:abc123", op = "star", feedId = 12 }
+queueMod.add(queue, oldStar)
+local newUnstar = { hash = "12:abc123", op = "unstar", feedId = 12 }
+queueMod.add(queue, newUnstar)
+queueMod.ack(queue, oldStar)
+expect(queueMod.pending(queue).stars == 1, "acking an old star keeps the newer unstar")
+
+expect(not queueMod.isCurrent(queue, firstRead), "an acknowledged intent is no longer current")
+queueMod.defer(queue, firstRead, os.time() + 900, true)
+expect(newerUnread.nextAt == 0, "deferring an old intent does not delay its replacement")
+
+queueMod.save(queue)
+local reloaded = queueMod.load()
+local afterReload = { hash = "34:def456", op = "read", feedId = 34, score = 0 }
+queueMod.add(reloaded, afterReload)
+expect(afterReload.id > newerUnread.id, "ids keep rising after a reload")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then

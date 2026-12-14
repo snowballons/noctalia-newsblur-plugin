@@ -769,7 +769,9 @@ local function queueFlush()
 				local ok = noteResult(result)
 				if ok then
 					for _, intent in ipairs(intents) do
-						queueLib.remove(q, intent.key)
+						-- Settle only the exact request that was sent. If the user
+						-- replaced it while it was in flight, the newer intent stays.
+						queueLib.ack(q, intent)
 					end
 					if result.data ~= nil and tonumber(result.data.starred_count) ~= nil then
 						meta.counts.saved = tonumber(result.data.starred_count)
@@ -777,28 +779,34 @@ local function queueFlush()
 					end
 				elseif result.kind == http.KIND.api or result.kind == http.KIND.too_old then
 					for _, intent in ipairs(intents) do
-						local story = findStory(intent.hash)
-						if intent.op == "unread" then
-							-- The unread counter was incremented optimistically.
-							adjustUnread({ feedId = intent.feedId, score = intent.score }, -1)
-							if story ~= nil then
-								story.read = true
+						-- A rejection of an old request says nothing about the
+						-- replacement the user has already made.
+						if queueLib.isCurrent(q, intent) then
+							local story = findStory(intent.hash)
+							if intent.op == "unread" then
+								-- The unread counter was incremented optimistically.
+								adjustUnread({ feedId = intent.feedId, score = intent.score }, -1)
+								if story ~= nil then
+									story.read = true
+								end
+							elseif intent.op == "read" then
+								-- The read mark was refused; put the row and the count back.
+								adjustUnread({ feedId = intent.feedId, score = intent.score }, 1)
+								if story ~= nil then
+									story.read = false
+								end
 							end
-						elseif intent.op == "read" then
-							-- The read mark was refused; put the row and the count back.
-							adjustUnread({ feedId = intent.feedId, score = intent.score }, 1)
-							if story ~= nil then
-								story.read = false
-							end
+							queueLib.ack(q, intent)
 						end
-						queueLib.remove(q, intent.key)
 					end
 					meta.message = result.message or noctalia.tr("error.too_old")
 				else
 					for _, intent in ipairs(intents) do
-						local attempts = (intent.attempts or 0) + 1
-						local delay = math.min(900, 2 ^ math.min(attempts, 9))
-						queueLib.defer(q, intent.key, os.time() + delay, true)
+						if queueLib.isCurrent(q, intent) then
+							local attempts = (intent.attempts or 0) + 1
+							local delay = math.min(900, 2 ^ math.min(attempts, 9))
+							queueLib.defer(q, intent, os.time() + delay, true)
+						end
 					end
 				end
 				queueLib.save(q)
