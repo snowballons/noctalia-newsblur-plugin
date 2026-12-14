@@ -53,6 +53,11 @@ function M.load()
 	if cookie == nil then
 		return nil
 	end
+	-- A credential is only meaningful for the origin that issued it. Refuse a
+	-- session with no usable server instead of guessing one later.
+	if type(data.server) ~= "string" or not data.server:match("^https://[^%s]+$") then
+		return nil
+	end
 	return {
 		schema = M.SCHEMA,
 		server = data.server,

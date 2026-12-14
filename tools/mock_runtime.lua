@@ -1332,6 +1332,49 @@ expect(#requests == beforeBadSignIn, "a sign-in attempt cannot send the cookie t
 expect(metaState().status == "error", "the sign-in attempt keeps the configuration error")
 cfg.server = "https://www.newsblur.com"
 
+print("server binding: a session belongs to the server that issued it")
+resetFixtures()
+files["/data/session.json"] = nil
+watchers = {}
+stateStore["nb.cmd"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=bound" })
+expect(metaState().auth == "signed_in", "signed in to the configured server")
+expect(files["/data/session.json"] ~= nil, "the session records its server")
+
+-- A live setting change must drop the credential before the next request.
+cfg.server = "https://other.example"
+local beforeLiveSwitch = #requests
+onConfigChanged()
+expect(metaState().auth == "signed_out", "a live server change signs the account out")
+expect(#requests == beforeLiveSwitch, "no request goes to the new server")
+expect(files["/data/session.json"] == nil, "the old session file is removed")
+
+-- A restart must not replay the old server's cookie against a new setting.
+cfg.server = "https://www.newsblur.com"
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=bound2" })
+expect(metaState().auth == "signed_in", "signed in again on the original server")
+cfg.server = "https://other.example"
+watchers = {}
+stateStore["nb.cmd"] = nil
+local beforeRestartSwitch = #requests
+loadEntry("service.luau")
+activeUpdate = update
+expect(metaState().auth == "signed_out", "a stale session is not restored for another server")
+local leaked = false
+for i = beforeRestartSwitch + 1, #requests do
+	if tostring(requests[i].url):find("other.example", 1, true) then
+		leaked = true
+	end
+end
+expect(not leaked, "the old cookie never reaches the new server")
+expect(files["/data/session.json"] == nil, "the stale session is deleted at startup")
+expect(files["/data/feeds.json"] == nil and files["/data/queue.json"] == nil, "feeds and queued marks from the old server are cleared")
+cfg.server = "https://www.newsblur.com"
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then
