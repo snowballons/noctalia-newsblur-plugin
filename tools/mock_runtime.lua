@@ -1405,6 +1405,35 @@ local afterReload = { hash = "34:def456", op = "read", feedId = 34, score = 0 }
 queueMod.add(reloaded, afterReload)
 expect(afterReload.id > newerUnread.id, "ids keep rising after a reload")
 
+print("command cleanup: credentials do not stay in nb.cmd or tmp")
+command("auth", "diag.ping", {})
+expect(stateStore["nb.cmd"] == nil, "the command envelope is cleared after handling")
+
+for path in pairs(files) do
+	if path:sub(1, #"/data/tmp/") == "/data/tmp/" then
+		files[path] = nil
+	end
+end
+local realRunAsync = noctalia.runAsync
+noctalia.runAsync = function()
+	return false
+end
+command("auth", "auth.password", { username = "alice", password = "secret-value" })
+noctalia.runAsync = realRunAsync
+expect(metaState().auth == "signed_out", "a refused dispatch leaves the account signed out")
+expect(stateStore["nb.cmd"] == nil, "a failed password command leaves no envelope behind")
+local loginFiles, secretLeft = 0, false
+for path, contents in pairs(files) do
+	if path:sub(1, #"/data/tmp/") == "/data/tmp/" then
+		loginFiles = loginFiles + 1
+		if type(contents) == "string" and contents:find("secret-value", 1, true) then
+			secretLeft = true
+		end
+	end
+end
+expect(loginFiles == 0, "a refused dispatch removes every login temp file")
+expect(not secretLeft, "the password never remains on disk")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then

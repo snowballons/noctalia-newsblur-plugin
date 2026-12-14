@@ -115,7 +115,9 @@ function M.loginPassword(server, username, password, cb)
 		return
 	end
 	if noctalia.commandExists("chmod") then
-		noctalia.runAsync({ "chmod", "600", bodyPath })
+		-- Best effort: the body is also inside the plugin data directory, and
+		-- a refused chmod must not abort the sign-in before cleanup is set up.
+		pcall(noctalia.runAsync, { "chmod", "600", bodyPath })
 	end
 
 	local argv = {
@@ -142,14 +144,19 @@ function M.loginPassword(server, username, password, cb)
 		server .. "/api/login",
 	}
 
+	local finished = false
 	local function finish(ok, result)
+		if finished then
+			return
+		end
+		finished = true
 		removeQuietly(bodyPath)
 		removeQuietly(jarPath)
 		removeQuietly(responsePath)
 		cb(ok, result)
 	end
 
-	noctalia.runAsync(argv, function(result)
+	local function onDone(result)
 		local status = tonumber(result and result.stdout) or 0
 		if result == nil or result.exitCode ~= 0 then
 			finish(false, { error = status == 0 and "network" or "curl" })
@@ -187,7 +194,14 @@ function M.loginPassword(server, username, password, cb)
 			userId = data.user_id,
 			savedAt = os.time(),
 		})
-	end, 40000)
+	end
+
+	-- A refused or throwing dispatch never runs onDone. Clean up here so the
+	-- body file cannot outlive the attempt.
+	local invoked, dispatched = pcall(noctalia.runAsync, argv, onDone, 40000)
+	if not invoked or dispatched == false then
+		finish(false, { error = "curl" })
+	end
 end
 
 -- Validate a cookie against /reader/feeds. Success requires authenticated data

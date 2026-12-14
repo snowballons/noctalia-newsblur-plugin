@@ -1517,12 +1517,22 @@ noctalia.state.watch("nb.cmd", function(cmd)
 		return
 	end
 	lastCmd[sender] = id
+
+	-- Take a copy, then remove the envelope before any async work. This keeps
+	-- a password or cookie out of long-lived plugin state and clears it even
+	-- if the handler replies with an error or never replies.
+	local args = cmd.args or {}
+	local current = noctalia.state.get("nb.cmd")
+	if type(current) == "table" and current.sender == cmd.sender and current.id == cmd.id then
+		noctalia.state.set("nb.cmd", nil)
+	end
+
 	local handler = handlers[cmd.op]
 	if handler == nil then
 		reply(sender, id, false, "unsupported")
 		return
 	end
-	handler(cmd.args or {}, sender, id)
+	handler(args, sender, id)
 end)
 
 -- ── restore ─────────────────────────────────────────────────────
