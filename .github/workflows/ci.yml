@@ -48,7 +48,7 @@ jobs:
 
       - name: Install Noctalia CLI
         run: |
-          curl -fsSL https://get.noctalia.dev | sh
+          curl -fsSL https://get.noctalia.dev | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Lint plugin
