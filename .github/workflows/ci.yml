@@ -41,15 +41,18 @@ jobs:
 
   lint:
     name: Plugin lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Noctalia CLI
+      - name: Install Noctalia
         run: |
-          curl -fsSL https://get.noctalia.dev | bash
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          wget -q -O "$RUNNER_TEMP/noctalia-keyring.deb" https://pkg.noctalia.dev/deb/nickh-archive-keyring.deb
+          sudo dpkg -i "$RUNNER_TEMP/noctalia-keyring.deb"
+          sudo wget -q -O /etc/apt/sources.list.d/noctalia-resolute.sources https://pkg.noctalia.dev/deb/noctalia-resolute.sources
+          sudo apt-get update -qq
+          sudo apt-get install -y noctalia
 
       - name: Lint plugin
         run: noctalia plugins lint
