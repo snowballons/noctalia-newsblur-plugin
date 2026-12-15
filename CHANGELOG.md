@@ -3,6 +3,31 @@
 All notable changes to the NewsBlur plugin are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- An invalid `server` setting is now an error instead of a silent fallback to
+  `newsblur.com`. Requests and sign-in stop before a credential leaves the
+  process, and the footer shows the configuration error.
+- A session is bound to the server that issued it. Changing the server, or
+  restoring a session that belongs to another server, signs the account out and
+  clears its cache, queued marks and backoff state before any request runs.
+- Queue marks are acknowledged by id, so a response for an older request cannot
+  delete the newer read/unread or star/unstar the user made while it was in
+  flight.
+- Sign-in credentials no longer stay in plugin state: `nb.cmd` is cleared before
+  a handler runs. Password sign-in checks the dispatch result, cleans its temp
+  files on refusal or error, and never calls back twice.
+- A settings change no longer turns an expired session back into "signed in".
+
+### Changed
+
+- The HTTPS server rules live in `lib/http.luau` and are shared by the request,
+  auth and session layers. `http.send` refuses any origin that is not a plain
+  HTTPS URL as a last guard.
+- CI installs a pinned, SHA-256-verified Luau release instead of the latest one.
+
 ## [0.2.0] — 2026-12-10
 
 ### Added

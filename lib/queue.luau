@@ -161,27 +161,6 @@ function M.defer(q, intent, nextAt, bumpAttempts)
 	end
 end
 
--- Kept for callers that still hold a key; the flush uses M.ack.
-function M.remove(q, key)
-	local intents = {}
-	for _, intent in ipairs(q and q.intents or {}) do
-		if intent.key ~= key then
-			intents[#intents + 1] = intent
-		end
-	end
-	q.intents = intents
-end
-
-function M.has(q, hash, op)
-	local key = keyOf(hash, op)
-	for _, intent in ipairs(q and q.intents or {}) do
-		if intent.key == key then
-			return true
-		end
-	end
-	return false
-end
-
 M.classOf = classOf
 
 return M

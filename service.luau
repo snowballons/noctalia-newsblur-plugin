@@ -176,6 +176,14 @@ local function resetAccount()
 	contentCache = {}
 	contentOrder = {}
 	feedModel = feedsLib.empty()
+	-- Backoff and scheduling belong to the old account too: a rate-limit pause
+	-- on one server must not delay the next sign-in.
+	pausedUntil = 0
+	rateFails = 0
+	offlineFails = 0
+	bucketReady = {}
+	jobs = {}
+	nextRefreshAt = 0
 	notificationState.focusPs = nil
 	notificationState.primed = false
 	notificationState.lastNotifyAt = 0
@@ -189,6 +197,20 @@ local function resetAccount()
 		articles[view] = emptyArticle()
 	end
 	meta = emptyMeta()
+end
+
+-- One exit for a request that cannot use the configured server: a changed
+-- origin drops the account, an unusable value only reports the setting.
+local function failServer(serverErr)
+	if serverErr == "server_changed" then
+		resetAccount()
+		meta.auth = "signed_out"
+		meta.status = "error"
+		meta.message = noctalia.tr("auth.server_changed")
+		publishAll()
+	else
+		publishServerConfigError()
+	end
 end
 
 -- The origin that owns the current credential. The setting is only a
@@ -397,24 +419,30 @@ local function request(spec, priority, bucket, handler)
 		priority = priority,
 		bucket = bucket,
 		run = function(done)
+			-- Settle the in-flight job exactly once, even when a failure path
+			-- hands the handler its own error.
+			local settled = false
+			local function finish()
+				if settled then
+					return
+				end
+				settled = true
+				done()
+			end
 			local server, serverErr = requestServer()
 			if server == nil then
-				done()
-				if serverErr == "server_changed" then
-					resetAccount()
-					meta.auth = "signed_out"
-					meta.status = "error"
-					meta.message = noctalia.tr("auth.server_changed")
-					publishAll()
-				elseif serverErr == "bad_server" then
-					publishServerConfigError()
+				if serverErr ~= "signed_out" then
+					failServer(serverErr)
 				end
+				-- Tell the caller too, so its reply is sent and no panel waits on
+				-- a request that never left the process.
+				handler({ kind = http.KIND.server, status = 0, config = serverErr == "bad_server" }, false, finish)
 				return
 			end
 			local cookie = sessionLib.cookieHeader(session)
 			if cookie == nil then
-				done()
 				expireSession()
+				handler({ kind = http.KIND.auth, status = 0 }, false, finish)
 				return
 			end
 			http.send({
@@ -427,7 +455,7 @@ local function request(spec, priority, bucket, handler)
 				protected = true,
 			}, function(result)
 				local ok = noteResult(result)
-				handler(result, ok, done)
+				handler(result, ok, finish)
 			end)
 		end,
 	})
@@ -510,7 +538,6 @@ local function restoreSeenFocusHashes(list)
 		rememberSeenFocusHash(hash)
 	end
 end
-
 
 local function uniqueFeedTitles(stories)
 	local seen = {}
@@ -707,16 +734,10 @@ local function queueFlush()
 		run = function(done)
 			local server, serverErr = requestServer()
 			if server == nil then
-				done()
-				if serverErr == "server_changed" then
-					resetAccount()
-					meta.auth = "signed_out"
-					meta.status = "error"
-					meta.message = noctalia.tr("auth.server_changed")
-					publishAll()
-				elseif serverErr == "bad_server" then
-					publishServerConfigError()
+				if serverErr ~= "signed_out" then
+					failServer(serverErr)
 				end
+				done()
 				return
 			end
 			local nowS = os.time()
@@ -1257,7 +1278,6 @@ handlers["auth.password"] = function(args, sender, id)
 			notificationState.primed = false
 			notificationState.focusPs = nil
 			session = result
-			session.server = server
 			sessionLib.save(session)
 			meta.auth = "signed_in"
 			meta.server = server
@@ -1582,12 +1602,8 @@ refreshUnreadTotal()
 if session ~= nil then
 	local bound = session.server
 	if restoreServer == nil or bound ~= restoreServer then
-		local message = restoreServer == nil and "error.server_config" or "auth.server_changed"
-		resetAccount()
-		meta.server = restoreServer
-		meta.auth = "signed_out"
-		meta.status = "error"
-		meta.message = noctalia.tr(message)
+		-- The reset already set meta.server to the configured value.
+		failServer(restoreServer == nil and "bad_server" or "server_changed")
 	else
 		meta.auth = "signed_in"
 		meta.username = session.username or meta.username
@@ -1650,17 +1666,9 @@ end
 
 function onConfigChanged()
 	local server = configuredServer()
-	if session ~= nil then
-		if server == nil or session.server ~= server then
-			local message = server == nil and "error.server_config" or "auth.server_changed"
-			resetAccount()
-			meta.server = server
-			meta.auth = "signed_out"
-			meta.status = "error"
-			meta.message = noctalia.tr(message)
-			publishAll()
-			return
-		end
+	if session ~= nil and (server == nil or session.server ~= server) then
+		failServer(server == nil and "bad_server" or "server_changed")
+		return
 	end
 	if server == nil then
 		meta.server = nil
@@ -1668,9 +1676,9 @@ function onConfigChanged()
 		return
 	end
 	meta.server = server
-	if session ~= nil then
-		meta.auth = "signed_in"
-	else
+	-- Leave meta.auth alone: a session can be expired while still present, and
+	-- a settings change must not turn that back into "signed_in".
+	if session == nil then
 		meta.status = "idle"
 		meta.message = nil
 	end

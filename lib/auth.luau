@@ -10,31 +10,12 @@ local sessionLib = require("./session.luau")
 local M = {}
 
 M.UA = http.UA
-M.DEFAULT_SERVER = "https://www.newsblur.com"
+M.DEFAULT_SERVER = http.DEFAULT_SERVER
 
--- Returns (server, nil) for a usable value, (DEFAULT_SERVER, nil) when the
--- setting is blank, and (nil, "invalid_server") when it is not a plain HTTPS
--- URL. Callers must not replace the nil case with the default: that would send
--- a self-hosted user's credential to the hosted service.
-function M.normalizeServer(value)
-	local raw = noctalia.string.trim(type(value) == "string" and value or "")
-	if raw == "" then
-		return M.DEFAULT_SERVER, nil
-	end
-	raw = raw:gsub("/+$", "")
-	local scheme, rest = raw:match("^(%a[%w+.-]*)://(.+)$")
-	if scheme == nil or scheme:lower() ~= "https" then
-		return nil, "invalid_server"
-	end
-	if rest == "" or rest:find("%s") then
-		return nil, "invalid_server"
-	end
-	return "https://" .. rest, nil
-end
-
-function M.isHttps(server)
-	return type(server) == "string" and server:match("^https://[^%s]+$") ~= nil
-end
+-- The server rules live in lib/http.luau, the layer that sends the request, so
+-- the auth, session and request layers cannot drift apart.
+M.normalizeServer = http.normalizeServer
+M.isHttps = http.isHttpsUrl
 
 function M.curlAvailable()
 	return noctalia.commandExists("curl")

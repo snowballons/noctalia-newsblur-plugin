@@ -21,13 +21,28 @@ LUAU_VERSION="0.750"
 INSTALL_DIR="${LUAU_INSTALL_DIR:-$HOME/.local/bin}"
 FORCE=0
 
+usage() {
+  cat <<'EOF'
+tools/install_luau.sh — install a pinned Luau toolchain
+
+Usage:
+  bash tools/install_luau.sh [--force]
+
+Options:
+  --force   replace luau / luau-analyze if they already exist
+
+After installation, run the type/lint check with:
+  bash tools/luau_check.sh
+EOF
+}
+
 for arg in "$@"; do
   case "$arg" in
     --force)
       FORCE=1
       ;;
     -h|--help)
-      sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+      usage
       exit 0
       ;;
     *)
