@@ -380,12 +380,15 @@ end
 -- ── scheduler ───────────────────────────────────────────────────
 local function enqueue(job)
 	if job.name ~= nil then
-		if inflight ~= nil and inflight.job.name == job.name then
+		if job.skipIfInflight == true and inflight ~= nil and inflight.job.name == job.name then
 			return
 		end
 		for i, queued in ipairs(jobs) do
 			if queued.name == job.name then
 				jobs[i] = job
+				if queued.onCancel ~= nil then
+					queued.onCancel()
+				end
 				return
 			end
 		end
@@ -423,9 +426,14 @@ local function pump()
 		end)
 end
 
-local function request(spec, priority, bucket, handler)
+local function request(spec, priority, bucket, handler, opts)
+	local jobKey = (opts and opts.key) or spec.path
+	local onCancel = opts and opts.onCancel or nil
+	local skipIfInflight = opts and opts.skipIfInflight == true or false
 	enqueue({
-		name = spec.path,
+		name = jobKey,
+		skipIfInflight = skipIfInflight,
+		onCancel = onCancel,
 		priority = priority,
 		bucket = bucket,
 		run = function(done)
@@ -745,13 +753,14 @@ local function maybeNotifyFromRefresh(result)
 				notifyFocusStories(candidates)
 				saveMeta()
 			end
-		end)
-	end)
+		end, { key = "notify:focus_stories" })
+	end, { key = "notify:focus_hashes", skipIfInflight = true })
 end
 
 local function queueFlush()
 	enqueue({
 		name = "queue.flush",
+		skipIfInflight = true,
 		priority = 10,
 		bucket = "writes",
 		run = function(done)
@@ -896,7 +905,7 @@ local function jobRefresh()
 		publishFeeds()
 		maybeNotifyFromRefresh(result)
 		queueFlush()
-	end)
+	end, { key = "sync.refresh", skipIfInflight = true })
 end
 
 local function jobFeeds()
@@ -939,9 +948,9 @@ local function jobFeeds()
 					meta.premium = premiumResult.data.is_premium == true
 					publishMeta()
 				end
-			end)
+			end, { key = "sync.premium", skipIfInflight = true })
 		end
-	end)
+	end, { key = "sync.feeds", skipIfInflight = true })
 end
 
 local function startPage(view, kind, feedId, folderId, pageNo, append)
@@ -1085,10 +1094,10 @@ local function startPage(view, kind, feedId, folderId, pageNo, append)
 							gathered[#gathered + 1] = story
 						end
 						fetchBatch(offset + 100)
-					end)
+					end, { key = "focus_fallback:" .. view .. ":batch:" .. tostring(offset) })
 				end
 				fetchBatch(1)
-			end)
+			end, { key = "focus_fallback:" .. view .. ":hashes" })
 			publishPage(view)
 			publishMeta()
 			return
@@ -1112,7 +1121,7 @@ local function startPage(view, kind, feedId, folderId, pageNo, append)
 		savePages()
 		publishPage(view)
 		publishMeta()
-	end)
+	end, { key = "page:" .. view })
 	pump()
 end
 
@@ -1199,7 +1208,7 @@ local function openStory(view, hash)
 		end
 		rememberContent(hash, fetched.content)
 		publishArticleFor(view, story, fetched.content)
-	end)
+	end, { key = "story:" .. view })
 end
 
 setRead = function(hash, readWanted, score, feedId)
@@ -1533,7 +1542,12 @@ handlers["story.original"] = function(args, sender, id)
 		articles[view] = article
 		publishArticle(view)
 		reply(sender, id, true)
-	end)
+	end, {
+		key = "original:" .. view .. ":" .. tostring(args.hash),
+		onCancel = function()
+			reply(sender, id, false, "canceled")
+		end,
+	})
 end
 
 handlers["story.save"] = function(args, sender, id)
@@ -1591,7 +1605,12 @@ handlers["feed.markOlder"] = function(args, sender, id)
 		end
 		reply(sender, id, true)
 		jobRefresh()
-	end)
+	end, {
+		key = "mark_feed_read:" .. tostring(feedId) .. ":" .. tostring(cutoff),
+		onCancel = function()
+			reply(sender, id, false, "canceled")
+		end,
+	})
 end
 
 handlers["diag.ping"] = function(args, sender, id)

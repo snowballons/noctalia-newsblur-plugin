@@ -1651,6 +1651,45 @@ end
 expect(files["/data/feeds.json"] == nil, "a late response after timeout does not save feeds")
 expect(files["/data/meta.json"] == nil, "a late response after timeout does not save meta")
 
+print("scheduler: distinct job keys and queued replacement avoid dropped loads")
+for path in pairs(files) do
+	files[path] = nil
+end
+resetFixtures()
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=sched" })
+tick(6)
+local heldSched = {}
+deferredHttp = heldSched
+command("quick", "page.load", { kind = "unread", page = 1 })
+expect(#heldSched == 1, "first page load is in flight")
+command("quick", "page.load", { kind = "focus", page = 1 })
+deferredHttp = nil
+while #heldSched > 0 do
+	table.remove(heldSched, 1)()
+end
+tick(2)
+local quickPageAfterSwitch = stateStore["nb.page.quick"]
+expect(quickPageAfterSwitch ~= nil and quickPageAfterSwitch.kind == "focus", "switching tab while a page load is in flight still loads the new tab")
+expect(quickPageAfterSwitch ~= nil and quickPageAfterSwitch.loading == false, "the new tab clears loading after its request finishes")
+
+heldSched = {}
+deferredHttp = heldSched
+command("quick", "page.load", { kind = "unread", page = 1 })
+expect(#heldSched == 1, "page load is in flight before story.load")
+command("quick", "story.load", { hash = "12:abc123" })
+deferredHttp = nil
+while #heldSched > 0 do
+	table.remove(heldSched, 1)()
+end
+tick(2)
+local quickArticleAfterOverlap = stateStore["nb.article.quick"]
+expect(quickArticleAfterOverlap ~= nil and quickArticleAfterOverlap.hash == "12:abc123" and quickArticleAfterOverlap.loading == false, "opening a story while a page load is in flight is not dropped")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then
