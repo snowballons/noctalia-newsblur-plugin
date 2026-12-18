@@ -1786,6 +1786,33 @@ clock = clock + 31000
 local expired = testClient.tick()
 expect(expired == true and timedOutReply ~= nil and timedOutReply.ok == false and timedOutReply.error == "timeout", "client watchdog invokes onReply with timeout")
 
+print("restore: stale caches are cleared and hidden when no session exists")
+for path in pairs(files) do
+	files[path] = nil
+end
+resetFixtures()
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=stale_cache_test" })
+tick(6)
+command("quick", "page.load", { kind = "unread", page = 1 })
+expect(files["/data/feeds.json"] ~= nil and files["/data/pages.json"] ~= nil and files["/data/meta.json"] ~= nil, "cache files exist while signed in")
+files["/data/session.json"] = nil
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+expect(metaState().auth == "signed_out", "service boots signed out without session.json")
+expect((metaState().counts.unread or 0) == 0, "stale unread count is cleared on signed-out boot")
+expect(#((stateStore["nb.feeds"] or {}).order or {}) == 0, "stale feeds are cleared on signed-out boot")
+expect(#((stateStore["nb.page.quick"] or {}).stories or {}) == 0, "stale pages are cleared on signed-out boot")
+onExit()
+expect(files["/data/feeds.json"] == nil and files["/data/pages.json"] == nil and files["/data/meta.json"] == nil, "onExit does not write cache files while signed out")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then

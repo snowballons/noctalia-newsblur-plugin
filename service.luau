@@ -1672,46 +1672,7 @@ end)
 -- ── restore ─────────────────────────────────────────────────────
 cache.cleanupTmp()
 
-local cachedFeeds = cache.load("feeds.json", SCHEMA)
-if type(cachedFeeds) == "table" and type(cachedFeeds.feeds) == "table" then
-	-- An older snapshot could save an empty feed map beside a populated order
-	-- (integer table keys do not survive JSON). Ignore it and refetch.
-	if next(cachedFeeds.feeds) ~= nil or #(cachedFeeds.order or {}) == 0 then
-		feedModel = cachedFeeds
-	end
-end
-
-local cachedPages = cache.load("pages.json", SCHEMA)
-if type(cachedPages) == "table" and type(cachedPages.views) == "table" then
-	pageCache = cachedPages.views
-	local cached = pageCache[pageKey("unread", nil, nil, 1)]
-	if cached ~= nil then
-		for _, view in ipairs(VIEWS) do
-			pages[view] = cached
-		end
-	end
-end
-
-local cachedArticles = cache.load("articles.json", SCHEMA)
-if type(cachedArticles) == "table" and type(cachedArticles.entries) == "table" then
-	articleCache = cachedArticles.entries
-end
-
-local cachedMeta = cache.load("meta.json", SCHEMA)
-if type(cachedMeta) == "table" then
-	meta.counts = cachedMeta.counts or meta.counts
-	meta.premium = cachedMeta.premium
-	meta.paywall = cachedMeta.paywall == true
-	meta.syncedAt = tonumber(cachedMeta.syncedAt) or 0
-	meta.username = cachedMeta.username
-	notificationState.focusPs = tonumber(cachedMeta.focusPs)
-	notificationState.lastNotifyAt = tonumber(cachedMeta.lastNotifyAt) or 0
-	restoreSeenFocusHashes(cachedMeta.seenFocusHashes)
-end
-
 local restoreServer = configuredServer()
-meta.server = restoreServer
-refreshUnreadTotal()
 
 if session ~= nil then
 	local bound = session.server
@@ -1719,26 +1680,65 @@ if session ~= nil then
 		-- The reset already set meta.server to the configured value.
 		failServer(restoreServer == nil and "bad_server" or "server_changed")
 	else
+		local cachedFeeds = cache.load("feeds.json", SCHEMA)
+		if type(cachedFeeds) == "table" and type(cachedFeeds.feeds) == "table" then
+			-- An older snapshot could save an empty feed map beside a populated order
+			-- (integer table keys do not survive JSON). Ignore it and refetch.
+			if next(cachedFeeds.feeds) ~= nil or #(cachedFeeds.order or {}) == 0 then
+				feedModel = cachedFeeds
+			end
+		end
+
+		local cachedPages = cache.load("pages.json", SCHEMA)
+		if type(cachedPages) == "table" and type(cachedPages.views) == "table" then
+			pageCache = cachedPages.views
+			local cached = pageCache[pageKey("unread", nil, nil, 1)]
+			if cached ~= nil then
+				for _, view in ipairs(VIEWS) do
+					pages[view] = cached
+				end
+			end
+		end
+
+		local cachedArticles = cache.load("articles.json", SCHEMA)
+		if type(cachedArticles) == "table" and type(cachedArticles.entries) == "table" then
+			articleCache = cachedArticles.entries
+		end
+
+		local cachedMeta = cache.load("meta.json", SCHEMA)
+		if type(cachedMeta) == "table" then
+			meta.counts = cachedMeta.counts or meta.counts
+			meta.premium = cachedMeta.premium
+			meta.paywall = cachedMeta.paywall == true
+			meta.syncedAt = tonumber(cachedMeta.syncedAt) or 0
+			meta.username = cachedMeta.username
+			notificationState.focusPs = tonumber(cachedMeta.focusPs)
+			notificationState.lastNotifyAt = tonumber(cachedMeta.lastNotifyAt) or 0
+			restoreSeenFocusHashes(cachedMeta.seenFocusHashes)
+		end
+
+		meta.server = restoreServer
+		refreshUnreadTotal()
 		meta.auth = "signed_in"
 		meta.username = session.username or meta.username
 		meta.status = "idle"
+		publishAll()
+
+		jobFeeds()
+		nextRefreshAt = noctalia.nowMs() + syncIntervalMs()
+		queueLib.save(q)
+		queueFlush()
+		pump()
 	end
 else
+	resetAccount()
 	meta.auth = "signed_out"
+	meta.server = restoreServer
 	if restoreServer == nil then
 		meta.status = "error"
 		meta.message = noctalia.tr("error.server_config")
 	end
-end
-
-publishAll()
-
-if session ~= nil and restoreServer ~= nil then
-	jobFeeds()
-	nextRefreshAt = noctalia.nowMs() + syncIntervalMs()
-	queueLib.save(q)
-	queueFlush()
-	pump()
+	publishAll()
 end
 
 -- ── lifecycle ───────────────────────────────────────────────────
@@ -1814,6 +1814,9 @@ function onResume()
 end
 
 function onSuspend()
+	if session == nil then
+		return
+	end
 	queueLib.save(q)
 	saveFeeds()
 	savePages()
@@ -1821,6 +1824,9 @@ function onSuspend()
 end
 
 function onExit()
+	if session == nil then
+		return
+	end
 	queueLib.save(q)
 	saveFeeds()
 	savePages()
