@@ -192,7 +192,15 @@ function M.validateCookie(server, cookie, cb)
 		cb(false, { kind = http.KIND.server, status = 0, config = true })
 		return
 	end
-	noctalia.http({
+	local finished = false
+	local function finish(valid, result)
+		if finished then
+			return
+		end
+		finished = true
+		cb(valid, result)
+	end
+	local accepted = noctalia.http({
 		url = server .. "/reader/feeds?flat=false&include_favicons=false",
 		method = "GET",
 		headers = http.headers(M.cookieHeader(cookie)),
@@ -201,15 +209,18 @@ function M.validateCookie(server, cookie, cb)
 	}, function(response)
 		local result = http.classify(response, true)
 		if result.kind ~= http.KIND.ok then
-			cb(false, result)
+			finish(false, result)
 			return
 		end
 		if type(result.data) ~= "table" or type(result.data.feeds) ~= "table" then
-			cb(false, { kind = http.KIND.parse })
+			finish(false, { kind = http.KIND.parse })
 			return
 		end
-		cb(true, result)
+		finish(true, result)
 	end)
+	if not accepted then
+		finish(false, { kind = http.KIND.network, status = 0 })
+	end
 end
 
 function M.logout(server, cookie, cb)
@@ -219,18 +230,27 @@ function M.logout(server, cookie, cb)
 		end
 		return
 	end
-	noctalia.http({
+	local finished = false
+	local function finish()
+		if finished then
+			return
+		end
+		finished = true
+		if cb ~= nil then
+			cb()
+		end
+	end
+	local accepted = noctalia.http({
 		url = server .. "/api/logout",
 		method = "POST",
 		headers = http.headers(M.cookieHeader(cookie), { "Content-Type: application/x-www-form-urlencoded" }),
 		body = "",
 		follow_redirects = false,
 		allow_insecure_tls = false,
-	}, function()
-		if cb ~= nil then
-			cb()
-		end
-	end)
+	}, finish)
+	if not accepted then
+		finish()
+	end
 end
 
 return M

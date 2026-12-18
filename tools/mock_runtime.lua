@@ -1500,6 +1500,42 @@ onConfigChanged()
 expect(metaState().auth == "expired", "a settings change does not revive an expired session")
 forcedStatus = nil
 
+print("refused dispatch: cookie validation reports an error instead of hanging")
+for path in pairs(files) do
+	files[path] = nil
+end
+resetFixtures()
+cfg.server = "https://www.newsblur.com"
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+local realHttp = noctalia.http
+local refusedCalls = 0
+noctalia.http = function()
+	refusedCalls = refusedCalls + 1
+	return false
+end
+local refusedValidation = nil
+authMod.validateCookie("https://self.example", "abc", function(valid, result)
+	refusedValidation = { valid = valid, result = result }
+end)
+expect(refusedValidation ~= nil and refusedValidation.valid == false, "validateCookie calls back on a refused dispatch")
+expect(refusedValidation ~= nil and refusedValidation.result.kind == httpMod.KIND.network, "the refusal is reported as a network error")
+local logoutDone = 0
+authMod.logout("https://self.example", "abc", function()
+	logoutDone = logoutDone + 1
+end)
+expect(logoutDone == 1, "logout calls back on a refused dispatch")
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=refused" })
+local refusedSignInReply = stateStore["nb.evt"] or {}
+expect(refusedCalls > 0, "the service tried the validation request")
+expect(refusedSignInReply.ok == false and refusedSignInReply.error == "network", "a refused sign-in replies with network instead of waiting")
+expect(metaState().auth == "signed_out", "a refused sign-in stays signed out")
+expect(metaState().message == "error.network", "a refused sign-in publishes the network error")
+noctalia.http = realHttp
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then

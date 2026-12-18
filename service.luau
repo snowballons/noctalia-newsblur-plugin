@@ -1260,11 +1260,21 @@ handlers["auth.password"] = function(args, sender, id)
 
 		authLib.validateCookie(server, result.cookie, function(valid, validation)
 			if not valid then
+				local kind = validation and validation.kind
+				local code = "credentials"
+				local message = noctalia.tr("error.unauthorized")
+				if kind == http.KIND.network then
+					code = "network"
+					message = noctalia.tr("error.network")
+				elseif kind == http.KIND.rate_limit then
+					code = "rate_limit"
+					message = noctalia.tr("error.rate_limit")
+				end
 				meta.auth = previous ~= nil and "signed_in" or "signed_out"
 				meta.status = "idle"
-				meta.message = noctalia.tr("error.unauthorized")
+				meta.message = message
 				publishMeta()
-				reply(sender, id, false, "credentials")
+				reply(sender, id, false, code)
 				return
 			end
 			if configuredServer() ~= server then
@@ -1308,13 +1318,21 @@ handlers["auth.cookie"] = function(args, sender, id)
 
 	authLib.validateCookie(server, value, function(valid, validation)
 		if not valid then
+			local kind = validation and validation.kind
+			local code = "credentials"
+			local message = noctalia.tr("error.unauthorized")
+			if kind == http.KIND.network then
+				code = "network"
+				message = noctalia.tr("error.network")
+			elseif kind == http.KIND.rate_limit then
+				code = "rate_limit"
+				message = noctalia.tr("error.rate_limit")
+			end
 			meta.auth = "signed_out"
 			meta.status = "error"
-			meta.message = validation and validation.kind == http.KIND.rate_limit
-				and noctalia.tr("error.rate_limit")
-				or noctalia.tr("error.unauthorized")
+			meta.message = message
 			publishMeta()
-			reply(sender, id, false, "credentials")
+			reply(sender, id, false, code)
 			return
 		end
 		if configuredServer() ~= server then
