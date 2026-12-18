@@ -760,6 +760,9 @@ local function maybeNotifyFromRefresh(result)
 end
 
 local function queueFlush()
+	if session == nil or meta.auth == "expired" or meta.auth == "signed_out" then
+		return
+	end
 	enqueue({
 		name = "queue.flush",
 		skipIfInflight = true,
@@ -1750,7 +1753,7 @@ function update()
 		publishMeta()
 	end
 
-	if session == nil then
+	if session == nil or meta.auth == "expired" or meta.auth == "signed_out" then
 		return
 	end
 	if now < pausedUntil then
@@ -1821,7 +1824,7 @@ function onExit()
 end
 
 function onEnable()
-	if session ~= nil then
+	if session ~= nil and meta.auth ~= "expired" and meta.auth ~= "signed_out" then
 		jobFeeds()
 	end
 end

@@ -1710,6 +1710,27 @@ while #heldArticle > 0 do
 end
 expect(stateStore["nb.article.quick"] ~= nil and stateStore["nb.article.quick"].hash == "34:def456", "stale story A response does not overwrite story B")
 
+print("expired session: scheduler and queue stop retrying after 401")
+for path in pairs(files) do
+	files[path] = nil
+end
+resetFixtures()
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=expire" })
+tick(6)
+forcedStatus = 401
+command("quick", "story.read", { hash = "12:abc123", score = 1, feedId = 12 })
+expect(metaState().auth == "expired", "401 on queued write expires the session")
+local countAtExpiry = #requests
+forcedStatus = nil
+tick(20)
+tick(360)
+expect(#requests == countAtExpiry, "no refresh or queue retry requests are sent while expired")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then
