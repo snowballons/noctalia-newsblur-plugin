@@ -1841,6 +1841,31 @@ noctalia.state.set("nb.evt", { sender = "multipanel", id = sentIds[2], ok = true
 expect(#multiReplies == 2 and multiReplies[1].op == "sync.refresh" and multiReplies[2].op == "page.load", "both replies are delivered to onReply")
 expect(not multiClient.busy(), "client is idle after both replies arrive")
 
+print("cache: views do not share mutable page tables and file caps are enforced")
+for path in pairs(files) do
+	files[path] = nil
+end
+resetFixtures()
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=cacheiso" })
+tick(6)
+command("quick", "page.load", { kind = "unread", page = 1 })
+command("reader", "page.load", { kind = "unread", page = 1 })
+expect(stateStore["nb.page.quick"] ~= stateStore["nb.page.reader"], "quick and reader do not share the same page table")
+local cacheLib = loadModule("lib/cache.luau")
+local realJsonEncode = noctalia.json.encode
+noctalia.json.encode = function(v)
+	return type(v) == "table" and v.big or realJsonEncode(v)
+end
+local huge = string.rep("x", 2 * 1024 * 1024 + 100)
+local savedOverCap = cacheLib.save("pages.json", { big = huge })
+noctalia.json.encode = realJsonEncode
+expect(savedOverCap == false, "cache.save enforces M.CAPS on pages.json")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then

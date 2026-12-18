@@ -9,10 +9,10 @@ M.SCHEMA = 1
 -- Byte caps per file. A snapshot that grows past its cap is dropped instead of
 -- rewritten; the network rebuilds it.
 M.CAPS = {
-	feeds = 1024 * 1024,
-	pages = 2 * 1024 * 1024,
-	articles = 4 * 1024 * 1024,
-	queue = 1024 * 1024,
+	["feeds.json"] = 1024 * 1024,
+	["pages.json"] = 2 * 1024 * 1024,
+	["articles.json"] = 4 * 1024 * 1024,
+	["queue.json"] = 1024 * 1024,
 }
 
 function M.dir()

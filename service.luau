@@ -22,6 +22,9 @@ local PAGE_SIZE = 30
 local PAGE_MAX = 400
 local REQUEST_TIMEOUT_MS = 40000
 local ARTICLE_CACHE_MAX = 20
+local PAGE_CACHE_MAX = 24
+local CONTENT_CACHE_MAX_BYTES = 16 * 1024 * 1024
+local CONTENT_MAX_ENTRY_BYTES = 512 * 1024
 
 -- ── settings ────────────────────────────────────────────────────
 local function cfg(key)
@@ -103,11 +106,13 @@ local function viewOf(sender)
 	return sender == "reader" and "reader" or "quick"
 end
 local pageCache = {}
+local pageOrder = {}
 local articleCache = {}
 -- Story HTML stays in the service VM: published summaries are small, and the
 -- article is built on demand.
 local contentCache = {}
 local contentOrder = {}
+local contentBytes = 0
 
 local q = queueLib.load()
 
@@ -181,9 +186,11 @@ local function resetAccount()
 	q = queueLib.empty()
 	q.nextId = previousNextId
 	pageCache = {}
+	pageOrder = {}
 	articleCache = {}
 	contentCache = {}
 	contentOrder = {}
+	contentBytes = 0
 	feedModel = feedsLib.empty()
 	-- Backoff and scheduling belong to the old account too: a rate-limit pause
 	-- on one server must not delay the next sign-in.
@@ -512,27 +519,93 @@ local function titleFor(kind, feedId)
 	return noctalia.tr("tabs.unread")
 end
 
-local function findStory(hash)
-	for _, view in ipairs(VIEWS) do
-		local story = storiesLib.find(pages[view], hash)
+local function findStory(hash, preferredView)
+	if preferredView ~= nil then
+		local story = storiesLib.find(pages[preferredView], hash)
 		if story ~= nil then
 			return story
 		end
 	end
+	for _, view in ipairs(VIEWS) do
+		if view ~= preferredView then
+			local story = storiesLib.find(pages[view], hash)
+			if story ~= nil then
+				return story
+			end
+		end
+	end
 	return nil
+end
+
+local function cloneStory(story)
+	local copy = {}
+	for k, v in pairs(story) do
+		copy[k] = v
+	end
+	return copy
+end
+
+local function clonePage(src)
+	local copy = {}
+	for k, v in pairs(src) do
+		if k == "stories" and type(v) == "table" then
+			local storiesCopy = {}
+			for i, story in ipairs(v) do
+				storiesCopy[i] = type(story) == "table" and cloneStory(story) or story
+			end
+			copy.stories = storiesCopy
+		else
+			copy[k] = v
+		end
+	end
+	return copy
+end
+
+local function putPageCache(key, page)
+	if type(key) ~= "string" or type(page) ~= "table" then
+		return
+	end
+	local snapshot = clonePage(page)
+	snapshot.loading = false
+	for i, existing in ipairs(pageOrder) do
+		if existing == key then
+			table.remove(pageOrder, i)
+			break
+		end
+	end
+	pageOrder[#pageOrder + 1] = key
+	pageCache[key] = snapshot
+	while #pageOrder > PAGE_CACHE_MAX do
+		local oldest = table.remove(pageOrder, 1)
+		pageCache[oldest] = nil
+	end
 end
 
 local function rememberContent(hash, html)
 	if type(hash) ~= "string" or type(html) ~= "string" or html == "" then
 		return
 	end
-	if contentCache[hash] == nil then
+	if #html > CONTENT_MAX_ENTRY_BYTES then
+		html = html:sub(1, CONTENT_MAX_ENTRY_BYTES)
+	end
+	local old = contentCache[hash]
+	if old ~= nil then
+		contentBytes = contentBytes - #old
+	else
 		contentOrder[#contentOrder + 1] = hash
 	end
 	contentCache[hash] = html
-	while #contentOrder > 200 do
+	contentBytes = contentBytes + #html
+	while #contentOrder > 200 or contentBytes > CONTENT_CACHE_MAX_BYTES do
 		local oldest = table.remove(contentOrder, 1)
-		contentCache[oldest] = nil
+		if oldest == nil then
+			break
+		end
+		local removed = contentCache[oldest]
+		if removed ~= nil then
+			contentBytes = contentBytes - #removed
+			contentCache[oldest] = nil
+		end
 	end
 end
 
@@ -861,11 +934,23 @@ local function queueFlush()
 								if story ~= nil then
 									story.read = true
 								end
+								for _, view in ipairs(VIEWS) do
+									storiesLib.applyRead(pages[view], intent.hash, true)
+								end
+								for _, cachedPage in pairs(pageCache) do
+									storiesLib.applyRead(cachedPage, intent.hash, true)
+								end
 							elseif intent.op == "read" then
 								-- The read mark was refused; put the row and the count back.
 								adjustUnread({ feedId = intent.feedId, score = intent.score }, 1)
 								if story ~= nil then
 									story.read = false
+								end
+								for _, view in ipairs(VIEWS) do
+									storiesLib.applyRead(pages[view], intent.hash, false)
+								end
+								for _, cachedPage in pairs(pageCache) do
+									storiesLib.applyRead(cachedPage, intent.hash, false)
 								end
 							end
 							queueLib.ack(q, intent)
@@ -967,7 +1052,7 @@ local function startPage(view, kind, feedId, folderId, pageNo, append)
 	if not append then
 		local cached = pageCache[key]
 		if cached ~= nil then
-			model = cached
+			model = clonePage(cached)
 		else
 			local fresh = storiesLib.emptyPage(kind, titleFor(kind, feedId))
 			fresh.key = key
@@ -1029,7 +1114,7 @@ local function startPage(view, kind, feedId, folderId, pageNo, append)
 				model.title = titleFor(kind, feedId)
 				model.key = key
 				model.error = nil
-				pageCache[key] = model
+				putPageCache(key, model)
 				meta.counts.focus = #stories
 				savePages()
 				publishPage(view)
@@ -1119,7 +1204,7 @@ local function startPage(view, kind, feedId, folderId, pageNo, append)
 		model.title = titleFor(kind, feedId)
 		model.key = key
 		model.error = nil
-		pageCache[key] = model
+		putPageCache(key, model)
 		if kind == "focus" then
 			meta.counts.focus = #merged
 		end
@@ -1158,7 +1243,7 @@ end
 local function openStory(view, hash)
 	articleGen[view] = articleGen[view] + 1
 	local gen = articleGen[view]
-	local story = findStory(hash)
+	local story = findStory(hash, view)
 	if story == nil then
 		articles[view] = {
 			schema = SCHEMA,
@@ -1221,8 +1306,8 @@ local function openStory(view, hash)
 	end, { key = "story:" .. view })
 end
 
-setRead = function(hash, readWanted, score, feedId)
-	local story = findStory(hash)
+setRead = function(hash, readWanted, score, feedId, preferredView)
+	local story = findStory(hash, preferredView)
 	if story == nil then
 		story = { hash = hash, score = score or 0, feedId = feedId, read = not readWanted }
 	end
@@ -1238,6 +1323,9 @@ setRead = function(hash, readWanted, score, feedId)
 		end
 		publishPage(view)
 	end
+	for _, cachedPage in pairs(pageCache) do
+		storiesLib.applyRead(cachedPage, hash, readWanted)
+	end
 	adjustUnread(story, readWanted and -1 or 1)
 	queueLib.add(q, {
 		hash = hash,
@@ -1250,8 +1338,8 @@ setRead = function(hash, readWanted, score, feedId)
 	queueFlush()
 end
 
-local function setStar(hash, starred)
-	local story = findStory(hash)
+local function setStar(hash, starred, preferredView)
+	local story = findStory(hash, preferredView)
 	if story == nil then
 		return
 	end
@@ -1266,6 +1354,9 @@ local function setStar(hash, starred)
 			publishArticle(view)
 		end
 		publishPage(view)
+	end
+	for _, cachedPage in pairs(pageCache) do
+		storiesLib.applyStar(cachedPage, hash, starred)
 	end
 	meta.counts.saved = math.max(0, (meta.counts.saved or 0) + (starred and 1 or -1))
 	feedModel.starredCount = meta.counts.saved
@@ -1488,19 +1579,19 @@ handlers["story.load"] = function(args, sender, id)
 end
 
 handlers["story.read"] = function(args, sender, id)
-	setRead(args.hash, true, args.score, args.feedId)
+	setRead(args.hash, true, args.score, args.feedId, viewOf(sender))
 	reply(sender, id, true)
 end
 
 handlers["story.unread"] = function(args, sender, id)
-	setRead(args.hash, false, args.score, args.feedId)
+	setRead(args.hash, false, args.score, args.feedId, viewOf(sender))
 	reply(sender, id, true)
 end
 
 -- Full text is a user action, never an auto-fetch: `t` in the reading view.
 handlers["story.original"] = function(args, sender, id)
 	local view = viewOf(sender)
-	local story = findStory(args.hash)
+	local story = findStory(args.hash, view)
 	if story == nil then
 		reply(sender, id, false, "not_found")
 		return
@@ -1575,12 +1666,12 @@ handlers["story.original"] = function(args, sender, id)
 end
 
 handlers["story.save"] = function(args, sender, id)
-	setStar(args.hash, true)
+	setStar(args.hash, true, viewOf(sender))
 	reply(sender, id, true)
 end
 
 handlers["story.unsave"] = function(args, sender, id)
-	setStar(args.hash, false)
+	setStar(args.hash, false, viewOf(sender))
 	reply(sender, id, true)
 end
 
@@ -1692,10 +1783,13 @@ if session ~= nil then
 		local cachedPages = cache.load("pages.json", SCHEMA)
 		if type(cachedPages) == "table" and type(cachedPages.views) == "table" then
 			pageCache = cachedPages.views
+			for k in pairs(pageCache) do
+				pageOrder[#pageOrder + 1] = k
+			end
 			local cached = pageCache[pageKey("unread", nil, nil, 1)]
 			if cached ~= nil then
 				for _, view in ipairs(VIEWS) do
-					pages[view] = cached
+					pages[view] = clonePage(cached)
 				end
 			end
 		end
