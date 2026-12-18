@@ -36,6 +36,23 @@ function M.tmpDir()
 	return dir and (dir .. "/tmp") or nil
 end
 
+function M.ensurePrivateDirs()
+	local dir = M.dir()
+	if dir ~= nil then
+		noctalia.mkdirAll(dir)
+		if noctalia.commandExists("chmod") then
+			pcall(noctalia.runAsync, { "chmod", "700", dir })
+		end
+	end
+	local tmp = M.tmpDir()
+	if tmp ~= nil then
+		noctalia.mkdirAll(tmp)
+		if noctalia.commandExists("chmod") then
+			pcall(noctalia.runAsync, { "chmod", "700", tmp })
+		end
+	end
+end
+
 function M.load(name, schema)
 	local path = M.path(name)
 	if path == nil or not noctalia.fileExists(path) then
@@ -62,6 +79,7 @@ function M.save(name, payload)
 	if path == nil or type(payload) ~= "table" then
 		return false
 	end
+	M.ensurePrivateDirs()
 	local encoded = noctalia.json.encode(payload)
 	if type(encoded) ~= "string" then
 		return false
@@ -75,11 +93,14 @@ function M.save(name, payload)
 	if not noctalia.writeFile(tmp, encoded) then
 		return false
 	end
+	if noctalia.commandExists("chmod") then
+		pcall(noctalia.runAsync, { "chmod", "600", tmp })
+	end
 	if not noctalia.renameFile(tmp, path) then
 		return false
 	end
 	if noctalia.commandExists("chmod") then
-		noctalia.runAsync({ "chmod", "600", path })
+		pcall(noctalia.runAsync, { "chmod", "600", path })
 	end
 	return true
 end
@@ -113,6 +134,7 @@ end
 -- Login leaves a body/jar/response behind if the process is killed mid-flight.
 -- Anything older than ten minutes is an orphan and is removed at boot.
 function M.cleanupTmp()
+	M.ensurePrivateDirs()
 	local tmp = M.tmpDir()
 	if tmp == nil then
 		return
@@ -135,7 +157,7 @@ function M.tmpFile(prefix)
 	if tmp == nil then
 		return nil
 	end
-	noctalia.mkdirAll(tmp)
+	M.ensurePrivateDirs()
 	local seed = tostring(os.time()) .. "-" .. tostring(math.random(100000, 999999))
 	return tmp .. "/" .. prefix .. "-" .. seed
 end

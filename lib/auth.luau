@@ -79,7 +79,7 @@ function M.loginPassword(server, username, password, cb)
 		return
 	end
 
-	noctalia.mkdirAll(cache.tmpDir())
+	cache.ensurePrivateDirs()
 	local bodyPath = cache.tmpFile("login")
 	local jarPath = cache.tmpFile("jar")
 	local responsePath = cache.tmpFile("resp")
@@ -96,8 +96,6 @@ function M.loginPassword(server, username, password, cb)
 		return
 	end
 	if noctalia.commandExists("chmod") then
-		-- Best effort: the body is also inside the plugin data directory, and
-		-- a refused chmod must not abort the sign-in before cleanup is set up.
 		pcall(noctalia.runAsync, { "chmod", "600", bodyPath })
 	end
 
