@@ -1822,6 +1822,25 @@ expect(mdInjected:find("\\[evil\\]", 1, true) ~= nil, "raw markdown link bracket
 expect(mdInjected:find("!\\[img\\]", 1, true) ~= nil, "raw markdown image brackets in text are escaped")
 expect(mdInjected:find("[ok](https://good.test)", 1, true) ~= nil, "actual anchor tags still render as markdown links")
 
+print("client: tracks multiple concurrent pending commands by id")
+local multiReplies = {}
+local multiClient = clientLib.new("multipanel", function(msg, op)
+	multiReplies[#multiReplies + 1] = { id = msg.id, op = op, ok = msg.ok }
+end)
+local savedCmdWatchers2 = watchers["nb.cmd"]
+local sentIds = {}
+watchers["nb.cmd"] = function(cmd)
+	sentIds[#sentIds + 1] = cmd.id
+end
+multiClient.send("sync.refresh", {})
+multiClient.send("page.load", { kind = "unread" })
+watchers["nb.cmd"] = savedCmdWatchers2
+expect(#sentIds == 2 and multiClient.busy(), "both commands are tracked")
+noctalia.state.set("nb.evt", { sender = "multipanel", id = sentIds[1], ok = true })
+noctalia.state.set("nb.evt", { sender = "multipanel", id = sentIds[2], ok = true })
+expect(#multiReplies == 2 and multiReplies[1].op == "sync.refresh" and multiReplies[2].op == "page.load", "both replies are delivered to onReply")
+expect(not multiClient.busy(), "client is idle after both replies arrive")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then
