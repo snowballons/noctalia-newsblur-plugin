@@ -120,6 +120,9 @@ local offlineFails = 0
 local nextRefreshAt = 0
 local pageGen = { quick = 0, reader = 0 }
 local lastCmd = {}
+-- Bumped whenever the account identity changes (sign-out, server switch, new
+-- sign-in). Async callbacks compare it before they touch state or disk.
+local accountEpoch = 0
 
 local BUCKET_MS = {
 	feeds = 2500,
@@ -167,10 +170,15 @@ end
 -- One reset for every reason an account stops being usable: sign-out, a
 -- changed server, or a restored session that belongs to another server.
 local function resetAccount()
+	accountEpoch = accountEpoch + 1
+	-- Keep intent ids rising across the reset: an in-flight response for the
+	-- old account must not match a new account's intent by reusing an id.
+	local previousNextId = tonumber(q and q.nextId) or 0
 	session = nil
 	sessionLib.remove()
 	cache.clearAll()
 	q = queueLib.empty()
+	q.nextId = previousNextId
 	pageCache = {}
 	articleCache = {}
 	contentCache = {}
@@ -193,6 +201,7 @@ local function resetAccount()
 	notificationState.seenHashOrder = {}
 	notificationState.seenHashSet = {}
 	for _, view in ipairs(VIEWS) do
+		pageGen[view] = pageGen[view] + 1
 		pages[view] = storiesLib.emptyPage("unread", noctalia.tr("tabs.unread"))
 		articles[view] = emptyArticle()
 	end
@@ -402,15 +411,16 @@ local function pump()
 	if bestIndex == nil then
 		return
 	end
-	local job = table.remove(jobs, bestIndex)
-	bucketReady[job.bucket] = now + (BUCKET_MS[job.bucket] or 1000)
-	inflight = { job = job, started = now }
-	job.run(function()
-		if inflight ~= nil and inflight.job == job then
-			inflight = nil
-		end
-		pump()
-	end)
+			local job = table.remove(jobs, bestIndex)
+		bucketReady[job.bucket] = now + (BUCKET_MS[job.bucket] or 1000)
+		local current = { job = job, started = now, abandoned = false }
+		inflight = current
+		job.run(function()
+			if inflight ~= nil and inflight.job == job then
+				inflight = nil
+			end
+			pump()
+		end)
 end
 
 local function request(spec, priority, bucket, handler)
@@ -439,24 +449,37 @@ local function request(spec, priority, bucket, handler)
 				handler({ kind = http.KIND.server, status = 0, config = serverErr == "bad_server" }, false, finish)
 				return
 			end
-			local cookie = sessionLib.cookieHeader(session)
-			if cookie == nil then
-				expireSession()
-				handler({ kind = http.KIND.auth, status = 0 }, false, finish)
-				return
-			end
-			http.send({
-				server = server,
-				path = spec.path,
-				method = spec.method,
-				query = spec.query,
-				form = spec.form,
-				cookie = cookie,
-				protected = true,
-			}, function(result)
-				local ok = noteResult(result)
-				handler(result, ok, finish)
-			end)
+							local cookie = sessionLib.cookieHeader(session)
+				if cookie == nil then
+					expireSession()
+					handler({ kind = http.KIND.auth, status = 0 }, false, finish)
+					return
+				end
+				local guard = inflight
+				local epoch = accountEpoch
+				local owner = session
+				http.send({
+					server = server,
+					path = spec.path,
+					method = spec.method,
+					query = spec.query,
+					form = spec.form,
+					cookie = cookie,
+					protected = true,
+				}, function(result)
+					-- Drop a response whose account, session, server, or job no
+					-- longer owns the state it wants to update.
+					if (guard ~= nil and guard.abandoned)
+						or epoch ~= accountEpoch
+						or owner == nil
+						or session ~= owner
+						or session.server ~= server then
+						finish()
+						return
+					end
+					local ok = noteResult(result)
+					handler(result, ok, finish)
+				end)
 		end,
 	})
 	pump()
@@ -777,18 +800,32 @@ local function queueFlush()
 				spec = starIntent.op == "star" and api.star(starIntent.hash) or api.unstar(starIntent.hash)
 			end
 
-			http.send({
-				server = server,
-				path = spec.path,
-				method = spec.method,
-				query = spec.query,
-				form = spec.form,
-				cookie = sessionLib.cookieHeader(session),
-				protected = true,
-			}, function(result)
-				done()
-				local ok = noteResult(result)
-				if ok then
+							local guard = inflight
+				local epoch = accountEpoch
+				local owner = session
+				local requestQueue = q
+				http.send({
+					server = server,
+					path = spec.path,
+					method = spec.method,
+					query = spec.query,
+					form = spec.form,
+					cookie = sessionLib.cookieHeader(session),
+					protected = true,
+				}, function(result)
+					done()
+					-- A response from another account, server, queue, or an abandoned
+					-- job must not settle or rewrite the current account's state.
+					if (guard ~= nil and guard.abandoned)
+						or epoch ~= accountEpoch
+						or q ~= requestQueue
+						or owner == nil
+						or session ~= owner
+						or session.server ~= server then
+						return
+					end
+					local ok = noteResult(result)
+					if ok then
 					for _, intent in ipairs(intents) do
 						-- Settle only the exact request that was sent. If the user
 						-- replaced it while it was in flight, the newer intent stays.
@@ -1234,12 +1271,17 @@ handlers["auth.password"] = function(args, sender, id)
 		reply(sender, id, false, "bad_server")
 		return
 	end
+	local epoch = accountEpoch
 	local previous = session
 	meta.auth = "signing_in"
 	meta.status = "syncing"
 	publishMeta()
 
 	authLib.loginPassword(server, args.username, args.password, function(ok, result)
+		if epoch ~= accountEpoch then
+			reply(sender, id, false, "canceled")
+			return
+		end
 		if not ok then
 			meta.auth = previous ~= nil and "signed_in" or "signed_out"
 			meta.status = "idle"
@@ -1259,6 +1301,10 @@ handlers["auth.password"] = function(args, sender, id)
 		end
 
 		authLib.validateCookie(server, result.cookie, function(valid, validation)
+			if epoch ~= accountEpoch then
+				reply(sender, id, false, "canceled")
+				return
+			end
 			if not valid then
 				local kind = validation and validation.kind
 				local code = "credentials"
@@ -1285,8 +1331,9 @@ handlers["auth.password"] = function(args, sender, id)
 				reply(sender, id, false, "server_changed")
 				return
 			end
-			notificationState.primed = false
-			notificationState.focusPs = nil
+			-- A sign-in replaces the account: drop the old account's data and
+			-- invalidate callbacks that still belong to it.
+			resetAccount()
 			session = result
 			sessionLib.save(session)
 			meta.auth = "signed_in"
@@ -1315,8 +1362,13 @@ handlers["auth.cookie"] = function(args, sender, id)
 		reply(sender, id, false, "bad_server")
 		return
 	end
+	local epoch = accountEpoch
 
 	authLib.validateCookie(server, value, function(valid, validation)
+		if epoch ~= accountEpoch then
+			reply(sender, id, false, "canceled")
+			return
+		end
 		if not valid then
 			local kind = validation and validation.kind
 			local code = "credentials"
@@ -1344,9 +1396,7 @@ handlers["auth.cookie"] = function(args, sender, id)
 			return
 		end
 		local data = validation.data or {}
-		notificationState.primed = false
-		notificationState.focusPs = nil
-		session = {
+		local newSession = {
 			schema = sessionLib.SCHEMA,
 			server = server,
 			username = data.user_profile and data.user_profile.username or data.username,
@@ -1354,8 +1404,11 @@ handlers["auth.cookie"] = function(args, sender, id)
 			userId = data.user_id,
 			savedAt = os.time(),
 		}
+		-- A sign-in replaces the account: drop the old account's data and
+		-- invalidate callbacks that still belong to it.
+		resetAccount()
+		session = newSession
 		sessionLib.save(session)
-		meta = emptyMeta()
 		meta.auth = "signed_in"
 		meta.username = session.username
 		meta.server = server
@@ -1650,6 +1703,9 @@ function update()
 	local now = noctalia.nowMs()
 
 	if inflight ~= nil and (now - inflight.started) > REQUEST_TIMEOUT_MS then
+		-- Mark the running job so a late response is dropped, then release
+		-- the slot so the next request can start.
+		inflight.abandoned = true
 		inflight = nil
 		offlineFails = math.min(offlineFails + 1, 4)
 		meta.offline = true

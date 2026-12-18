@@ -301,6 +301,21 @@ local commands = {}
 local toggledPanels = {}
 local logLines = {}
 local updateInterval = nil
+local deferredHttp = nil
+
+local function deliverHttp(request, callback)
+	if netDown then
+		callback({ ok = false, status = 0, body = "" })
+		return
+	end
+	local status, data = responseFor(request.url)
+	if forcedStatus ~= nil then
+		status = forcedStatus
+		data = nil
+	end
+	local body = data ~= nil and json.encode(data) or ""
+	callback({ ok = status >= 200 and status < 300, status = status, body = body })
+end
 
 local function tr(key, subst)
 	local text = key
@@ -338,17 +353,13 @@ noctalia = {
 	end,
 	http = function(request, callback)
 		requests[#requests + 1] = request
-		if netDown then
-			callback({ ok = false, status = 0, body = "" })
+		if deferredHttp ~= nil then
+			deferredHttp[#deferredHttp + 1] = function()
+				deliverHttp(request, callback)
+			end
 			return true
 		end
-		local status, data = responseFor(request.url)
-		if forcedStatus ~= nil then
-			status = forcedStatus
-			data = nil
-		end
-		local body = data ~= nil and json.encode(data) or ""
-		callback({ ok = status >= 200 and status < 300, status = status, body = body })
+		deliverHttp(request, callback)
 		return true
 	end,
 	togglePanel = function(id)
@@ -808,18 +819,17 @@ expect(metaState().auth == "expired", "authenticated:false treated as expired")
 
 print("quick panel: render and keys")
 resetFixtures()
-fixtures.feeds = { authenticated = true, feeds = {}, folders = {} }
-watchers = {}
-stateStore["nb.cmd"] = nil
-loadEntry("service.luau")
-activeUpdate = update
-command("auth", "auth.cookie", { cookie = "newsblur_sessionid=good2" })
 fixtures.feeds = {
 	authenticated = true,
 	starred_count = 0,
 	feeds = { ["12"] = { id = 12, feed_title = "Phoronix", ps = 1, nt = 0, ng = 0, active = true } },
 	folders = {},
 }
+watchers = {}
+stateStore["nb.cmd"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=good2" })
 command("quick", "sync.refresh", {})
 command("quick", "page.load", { kind = "unread" })
 
@@ -1545,6 +1555,101 @@ expect(refusedSignInReply.ok == false and refusedSignInReply.error == "network",
 expect(metaState().auth == "signed_out", "a refused sign-in stays signed out")
 expect(metaState().message == "error.network", "a refused sign-in publishes the network error")
 noctalia.http = realHttp
+
+print("account change: stale feed responses do not revive an old account")
+for path in pairs(files) do
+	files[path] = nil
+end
+resetFixtures()
+cfg.server = "https://www.newsblur.com"
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=stale" })
+expect(metaState().auth == "signed_in", "signed in before the stale feed request")
+tick(6)
+local heldFeedResponses = {}
+deferredHttp = heldFeedResponses
+command("quick", "sync.feeds", {})
+expect(#heldFeedResponses == 1, "the feed request is in flight")
+command("auth", "auth.logout", {})
+expect(metaState().auth == "signed_out", "logout runs while the feed request is in flight")
+expect(files["/data/feeds.json"] == nil, "logout clears the feed snapshot")
+deferredHttp = nil
+for _, deliver in ipairs(heldFeedResponses) do
+	deliver()
+end
+expect(metaState().auth == "signed_out", "a stale feed response does not sign the account back in")
+expect(files["/data/feeds.json"] == nil, "a stale feed response does not save feeds")
+expect(files["/data/meta.json"] == nil, "a stale feed response does not save meta")
+expect(metaState().counts.unread == 0, "a stale feed response does not repopulate counts")
+
+print("account change: stale writes cannot settle a new account's intent")
+for path in pairs(files) do
+	files[path] = nil
+end
+resetFixtures()
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=first" })
+expect(metaState().auth == "signed_in", "the first account signs in")
+local heldFirstResponses = {}
+deferredHttp = heldFirstResponses
+command("quick", "story.read", { hash = "12:abc123", score = 1, feedId = 12 })
+expect(#heldFirstResponses >= 1, "the first account's read write is in flight")
+command("auth", "auth.logout", {})
+deferredHttp = nil
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=second" })
+expect(metaState().auth == "signed_in", "the second account signs in")
+local heldSecondResponses = {}
+deferredHttp = heldSecondResponses
+command("quick", "story.read", { hash = "12:123", score = 0, feedId = 34 })
+expect(metaState().queue.reads == 1, "the second account queues one read intent")
+for _, deliver in ipairs(heldFirstResponses) do
+	deliver()
+end
+local storedQueue = decodeMap[files["/data/queue.json"]]
+expect(storedQueue ~= nil and #storedQueue.intents == 1, "the new account's intent survives the old write response")
+expect(storedQueue ~= nil and storedQueue.intents[1].id > 1, "the new account's intent got a fresh id after the reset")
+expect(metaState().auth == "signed_in", "the second account stays signed in")
+deferredHttp = nil
+local remainingSecond = heldSecondResponses
+while #remainingSecond > 0 do
+	table.remove(remainingSecond, 1)()
+end
+expect(metaState().queue.reads == 0, "the new account's write flushes once its turn comes")
+
+print("timeout: an abandoned request's late response is ignored")
+for path in pairs(files) do
+	files[path] = nil
+end
+resetFixtures()
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=timeout" })
+expect(metaState().auth == "signed_in", "signed in before the timed-out request")
+tick(6)
+local heldTimeoutResponses = {}
+deferredHttp = heldTimeoutResponses
+command("quick", "sync.feeds", {})
+expect(#heldTimeoutResponses == 1, "the feed request is in flight")
+files["/data/feeds.json"] = nil
+files["/data/meta.json"] = nil
+tick(42)
+deferredHttp = nil
+for _, deliver in ipairs(heldTimeoutResponses) do
+	deliver()
+end
+expect(files["/data/feeds.json"] == nil, "a late response after timeout does not save feeds")
+expect(files["/data/meta.json"] == nil, "a late response after timeout does not save meta")
 
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
