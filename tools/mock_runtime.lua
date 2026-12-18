@@ -1731,6 +1731,61 @@ tick(20)
 tick(360)
 expect(#requests == countAtExpiry, "no refresh or queue retry requests are sent while expired")
 
+print("replies: stale or abandoned commands still reply")
+for path in pairs(files) do
+	files[path] = nil
+end
+resetFixtures()
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=replies" })
+tick(6)
+command("quick", "page.load", { kind = "unread", page = 1 })
+local heldMarkOlder = {}
+deferredHttp = heldMarkOlder
+command("quick", "feed.markOlder", { feedId = 12, cutoff = 1796867000 })
+expect(#heldMarkOlder == 1, "feed.markOlder is in flight")
+deferredHttp = nil
+command("auth", "auth.logout", {})
+stateStore["nb.evt"] = nil
+for _, deliver in ipairs(heldMarkOlder) do
+	deliver()
+end
+local markOlderReply = stateStore["nb.evt"] or {}
+expect(markOlderReply.ok == false and markOlderReply.error == "canceled", "stale feed.markOlder still sends a canceled reply")
+
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=replies2" })
+tick(6)
+command("quick", "page.load", { kind = "unread", page = 1 })
+local heldOriginal = {}
+deferredHttp = heldOriginal
+command("quick", "story.original", { hash = "12:abc123" })
+expect(#heldOriginal == 1, "story.original is in flight")
+stateStore["nb.evt"] = nil
+tick(42)
+deferredHttp = nil
+for _, deliver in ipairs(heldOriginal) do
+	deliver()
+end
+local originalReply = stateStore["nb.evt"] or {}
+expect(originalReply.ok == false and originalReply.error == "canceled", "abandoned story.original still sends a canceled reply")
+
+local clientLib = loadModule("lib/client.luau")
+local timedOutReply = nil
+local testClient = clientLib.new("testpanel", function(msg)
+	timedOutReply = msg
+end)
+local savedCmdWatchers = watchers["nb.cmd"]
+watchers["nb.cmd"] = nil
+testClient.send("feed.markOlder", { feedId = 12, cutoff = 1 })
+watchers["nb.cmd"] = savedCmdWatchers
+clock = clock + 31000
+local expired = testClient.tick()
+expect(expired == true and timedOutReply ~= nil and timedOutReply.ok == false and timedOutReply.error == "timeout", "client watchdog invokes onReply with timeout")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then

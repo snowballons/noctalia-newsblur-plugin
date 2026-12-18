@@ -38,7 +38,12 @@ function M.new(sender, onReply)
 	-- when something was abandoned.
 	function self.tick()
 		if self.pending ~= nil and (noctalia.nowMs() - (self.pending.since or 0)) > WATCHDOG_MS then
+			local id = self.pending.id
+			local op = self.pending.op
 			self.pending = nil
+			if onReply ~= nil then
+				onReply({ sender = sender, id = id, ok = false, error = "timeout" }, op)
+			end
 			return true
 		end
 		return false

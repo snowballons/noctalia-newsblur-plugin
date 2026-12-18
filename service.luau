@@ -484,7 +484,7 @@ local function request(spec, priority, bucket, handler, opts)
 						or owner == nil
 						or session ~= owner
 						or session.server ~= server then
-						finish()
+						handler({ kind = http.KIND.server, status = 0, canceled = true }, false, finish)
 						return
 					end
 					local ok = noteResult(result)
@@ -1518,6 +1518,10 @@ handlers["story.original"] = function(args, sender, id)
 		done()
 		local stillCurrent = gen == articleGen[view] and articles[view] ~= nil and articles[view].hash == args.hash
 		if not ok then
+			if result.canceled == true then
+				reply(sender, id, false, "canceled")
+				return
+			end
 			-- Keep the feed content; the badge is enough to explain the miss.
 			if stillCurrent then
 				articles[view].message = noctalia.tr("error.full_text")
@@ -1607,7 +1611,7 @@ handlers["feed.markOlder"] = function(args, sender, id)
 		if not ok then
 			-- noteResult already published an honest status; nothing to roll back
 			-- because the feed counts were not touched yet.
-			reply(sender, id, false, result.kind)
+			reply(sender, id, false, result.canceled == true and "canceled" or result.kind)
 			return
 		end
 		feed.ps = 0
