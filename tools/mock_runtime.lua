@@ -1690,6 +1690,26 @@ tick(2)
 local quickArticleAfterOverlap = stateStore["nb.article.quick"]
 expect(quickArticleAfterOverlap ~= nil and quickArticleAfterOverlap.hash == "12:abc123" and quickArticleAfterOverlap.loading == false, "opening a story while a page load is in flight is not dropped")
 
+print("articles: stale story response does not overwrite a newer open story")
+command("quick", "story.load", { hash = "34:def456" })
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+tick(6)
+local heldArticle = {}
+deferredHttp = heldArticle
+command("quick", "story.load", { hash = "12:abc123" })
+expect(#heldArticle == 1, "uncached story A fetch is in flight")
+command("quick", "story.load", { hash = "34:def456" })
+expect(stateStore["nb.article.quick"] ~= nil and stateStore["nb.article.quick"].hash == "34:def456", "cached story B is shown immediately")
+deferredHttp = nil
+while #heldArticle > 0 do
+	table.remove(heldArticle, 1)()
+end
+expect(stateStore["nb.article.quick"] ~= nil and stateStore["nb.article.quick"].hash == "34:def456", "stale story A response does not overwrite story B")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then

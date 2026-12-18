@@ -119,6 +119,7 @@ local rateFails = 0
 local offlineFails = 0
 local nextRefreshAt = 0
 local pageGen = { quick = 0, reader = 0 }
+local articleGen = { quick = 0, reader = 0 }
 local lastCmd = {}
 -- Bumped whenever the account identity changes (sign-out, server switch, new
 -- sign-in). Async callbacks compare it before they touch state or disk.
@@ -202,6 +203,7 @@ local function resetAccount()
 	notificationState.seenHashSet = {}
 	for _, view in ipairs(VIEWS) do
 		pageGen[view] = pageGen[view] + 1
+		articleGen[view] = articleGen[view] + 1
 		pages[view] = storiesLib.emptyPage("unread", noctalia.tr("tabs.unread"))
 		articles[view] = emptyArticle()
 	end
@@ -1151,6 +1153,8 @@ local function publishArticleFor(view, story, rawHtml)
 end
 
 local function openStory(view, hash)
+	articleGen[view] = articleGen[view] + 1
+	local gen = articleGen[view]
 	local story = findStory(hash)
 	if story == nil then
 		articles[view] = {
@@ -1190,6 +1194,9 @@ local function openStory(view, hash)
 	publishArticle(view)
 	request(api.byHash(hash), 25, "stories", function(result, ok, done)
 		done()
+		if gen ~= articleGen[view] then
+			return
+		end
 		if not ok then
 			local article = articles[view]
 			article.loading = false
@@ -1503,19 +1510,25 @@ handlers["story.original"] = function(args, sender, id)
 		return
 	end
 
+	local gen = articleGen[view]
 	request(api.originalText(args.hash), 50, "text", function(result, ok, done)
 		done()
+		local stillCurrent = gen == articleGen[view] and articles[view] ~= nil and articles[view].hash == args.hash
 		if not ok then
 			-- Keep the feed content; the badge is enough to explain the miss.
-			articles[view].message = noctalia.tr("error.full_text")
-			publishArticle(view)
+			if stillCurrent then
+				articles[view].message = noctalia.tr("error.full_text")
+				publishArticle(view)
+			end
 			reply(sender, id, false, result.kind)
 			return
 		end
 		local data = result.data or {}
 		if data.failed == true or type(data.original_text) ~= "string" or #data.original_text < 100 then
-			articles[view].message = noctalia.tr("error.full_text")
-			publishArticle(view)
+			if stillCurrent then
+				articles[view].message = noctalia.tr("error.full_text")
+				publishArticle(view)
+			end
 			reply(sender, id, false, "failed")
 			return
 		end
@@ -1539,9 +1552,13 @@ handlers["story.original"] = function(args, sender, id)
 		}
 		articleCache[args.hash] = article
 		saveArticles()
-		articles[view] = article
-		publishArticle(view)
-		reply(sender, id, true)
+		if stillCurrent then
+			articles[view] = article
+			publishArticle(view)
+			reply(sender, id, true)
+		else
+			reply(sender, id, false, "canceled")
+		end
 	end, {
 		key = "original:" .. view .. ":" .. tostring(args.hash),
 		onCancel = function()
