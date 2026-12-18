@@ -1813,6 +1813,15 @@ expect(#((stateStore["nb.page.quick"] or {}).stories or {}) == 0, "stale pages a
 onExit()
 expect(files["/data/feeds.json"] == nil and files["/data/pages.json"] == nil and files["/data/meta.json"] == nil, "onExit does not write cache files while signed out")
 
+print("html: markdown escaping, fallback after strip, and surrogate rejection")
+local htmlLib = loadModule("lib/html.luau")
+expect(htmlLib.toMarkdown("<script>alert(1)</script><style>body{}</style>", "https://example.com") == "", "script-only HTML does not leak via plainFallback")
+expect(htmlLib.toMarkdown("<p>A&#xD800;B&#57343;C</p>", "https://example.com") == "ABC", "UTF-16 surrogate entities are rejected")
+local mdInjected = htmlLib.toMarkdown('<p>[evil](https://evil.test) ![img](https://evil.test/x.png) <a href="https://good.test">ok</a></p>', "https://example.com")
+expect(mdInjected:find("\\[evil\\]", 1, true) ~= nil, "raw markdown link brackets in text are escaped")
+expect(mdInjected:find("!\\[img\\]", 1, true) ~= nil, "raw markdown image brackets in text are escaped")
+expect(mdInjected:find("[ok](https://good.test)", 1, true) ~= nil, "actual anchor tags still render as markdown links")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then
