@@ -990,6 +990,35 @@ local function queueFlush()
 	pump()
 end
 
+local function applyPendingIntentCounts()
+	local savedDelta = 0
+	for _, intent in ipairs(q.intents or {}) do
+		if intent.op == "read" or intent.op == "unread" then
+			local feed = feedsLib.get(feedModel, intent.feedId)
+			if feed ~= nil then
+				local delta = intent.op == "read" and -1 or 1
+				local score = tonumber(intent.score) or 0
+				local bucket = "nt"
+				if score > 0 then
+					bucket = "ps"
+				elseif score < 0 then
+					bucket = "ng"
+				end
+				feed[bucket] = math.max(0, (feed[bucket] or 0) + delta)
+				feed.unread = (feed.ps or 0) + (feed.nt or 0)
+			end
+		elseif intent.op == "star" then
+			savedDelta = savedDelta + 1
+		elseif intent.op == "unstar" then
+			savedDelta = savedDelta - 1
+		end
+	end
+	if savedDelta ~= 0 then
+		feedModel.starredCount = math.max(0, (feedModel.starredCount or 0) + savedDelta)
+	end
+	refreshUnreadTotal()
+end
+
 local function jobRefresh()
 	request(api.refreshFeeds(), 40, "refresh", function(result, ok, done)
 		done()
@@ -997,7 +1026,7 @@ local function jobRefresh()
 			return
 		end
 		feedsLib.applyRefresh(feedModel, result.data)
-		refreshUnreadTotal()
+		applyPendingIntentCounts()
 		meta.status = "idle"
 		meta.message = nil
 		meta.syncedAt = noctalia.nowMs()
@@ -1037,22 +1066,21 @@ local function jobFeeds()
 		meta.offline = false
 		meta.syncedAt = noctalia.nowMs()
 		meta.lastAttemptAt = meta.syncedAt
+		applyPendingIntentCounts()
 		meta.counts.saved = feedModel.starredCount or 0
-		refreshUnreadTotal()
 		saveFeeds()
 		saveMeta()
 		publishAll()
 		queueFlush()
 
-		if meta.premium == nil then
-			request(api.isPremium(), 55, "feeds", function(premiumResult, premiumOk, premiumDone)
-				premiumDone()
-				if premiumOk and premiumResult.data ~= nil then
-					meta.premium = premiumResult.data.is_premium == true
-					publishMeta()
-				end
-			end, { key = "sync.premium", skipIfInflight = true })
-		end
+		request(api.isPremium(), 55, "feeds", function(premiumResult, premiumOk, premiumDone)
+			premiumDone()
+			if premiumOk and premiumResult.data ~= nil then
+				meta.premium = premiumResult.data.is_premium == true
+				saveMeta()
+				publishMeta()
+			end
+		end, { key = "sync.premium", skipIfInflight = true })
 	end, { key = "sync.feeds", skipIfInflight = true })
 end
 
@@ -1737,9 +1765,34 @@ handlers["feed.markOlder"] = function(args, sender, id)
 		feed.nt = 0
 		feed.unread = 0
 		refreshUnreadTotal()
+		local function markPageStoriesOlderRead(page)
+			if type(page) ~= "table" then
+				return
+			end
+			for _, story in ipairs(page.stories or {}) do
+				if story.feedId == feedId and (tonumber(story.timestamp) or 0) <= cutoff then
+					story.read = true
+				end
+			end
+		end
+		for _, view in ipairs(VIEWS) do
+			markPageStoriesOlderRead(pages[view])
+			local art = articles[view]
+			if art ~= nil and art.hash ~= nil then
+				local st = findStory(art.hash, view)
+				if st ~= nil and st.feedId == feedId and (tonumber(st.timestamp) or 0) <= cutoff then
+					art.read = true
+					publishArticle(view)
+				end
+			end
+		end
+		for _, cachedPage in pairs(pageCache) do
+			markPageStoriesOlderRead(cachedPage)
+		end
 		meta.status = "idle"
 		meta.message = nil
 		saveFeeds()
+		savePages()
 		saveMeta()
 		publishMeta()
 		publishFeeds()

@@ -2034,6 +2034,25 @@ command("quick", "page.load", { kind = "feed" })
 expect((stateStore["nb.evt"] or {}).ok == false and (stateStore["nb.evt"] or {}).error == "bad_args", "missing feedId for kind='feed' is rejected with bad_args")
 expect(#requests == reqBeforeBadFeed, "rejected page.load makes no HTTP request")
 
+print("counts & flags: markOlder marks open page stories read and refresh preserves pending intent deltas")
+command("quick", "page.load", { kind = "unread", page = 1 })
+command("quick", "feed.markOlder", { feedId = 12, cutoff = 1796867000 })
+local pageAfterOlder = stateStore["nb.page.quick"] or {}
+expect(pageAfterOlder.stories[1].read == true and pageAfterOlder.stories[2].read == false, "feed.markOlder marks stories in that feed <= cutoff as read")
+
+netDown = true
+command("quick", "story.read", { hash = "34:def456", score = 0, feedId = 34 })
+local unreadWithPending = metaState().counts.unread
+netDown = false
+deferredHttp = {}
+local heldRefresh = deferredHttp
+command("quick", "sync.refresh", {})
+deferredHttp = nil
+if #heldRefresh >= 1 then
+	heldRefresh[1]()
+end
+expect(metaState().counts.unread == unreadWithPending, "jobRefresh preserves optimistic count for un-acked pending intents")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then
