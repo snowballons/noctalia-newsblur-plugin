@@ -2013,6 +2013,27 @@ if openNbBtn ~= nil then
 end
 onClose()
 
+print("page.load: rejects missing or non-numeric feedId for kind='feed'")
+for path in pairs(files) do
+	files[path] = nil
+end
+resetFixtures()
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=feedid_val" })
+tick(6)
+local reqBeforeBadFeed = #requests
+stateStore["nb.evt"] = nil
+command("quick", "page.load", { kind = "feed", feedId = "12/../admin?x=1" })
+expect((stateStore["nb.evt"] or {}).ok == false and (stateStore["nb.evt"] or {}).error == "bad_args", "malformed feedId is rejected with bad_args")
+stateStore["nb.evt"] = nil
+command("quick", "page.load", { kind = "feed" })
+expect((stateStore["nb.evt"] or {}).ok == false and (stateStore["nb.evt"] or {}).error == "bad_args", "missing feedId for kind='feed' is rejected with bad_args")
+expect(#requests == reqBeforeBadFeed, "rejected page.load makes no HTTP request")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then

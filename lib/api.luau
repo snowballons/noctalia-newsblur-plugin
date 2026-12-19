@@ -51,11 +51,12 @@ function M.page(kind, opts)
 		}
 	end
 
-	if kind == "feed" and opts and opts.feedId ~= nil then
+	if kind == "feed" and opts and tonumber(opts.feedId) ~= nil then
 		local filter = opts.filter or "unread"
+		local feedIdStr = noctalia.string.urlEncode(tostring(tonumber(opts.feedId)))
 		return {
 			method = "GET",
-			path = "/reader/feed/" .. tostring(opts.feedId),
+			path = "/reader/feed/" .. feedIdStr,
 			query = {
 				{ "page", tostring(page) },
 				{ "limit", tostring(limit) },
