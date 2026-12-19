@@ -1896,6 +1896,70 @@ end
 expect(metaState().auth == "signed_in", "new account finishes sign-in")
 expect(#requests > feedsBeforeNewAuth, "new account jobFeeds runs immediately without waiting for hung old inflight job")
 
+print("notifications: mark_read targets the tapped notification batch, not the newest batch")
+cfg.notifications = true
+noctalia.notifyCalls = {}
+for path in pairs(files) do
+	files[path] = nil
+end
+resetFixtures()
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=notify_batches" })
+tick(6)
+command("quick", "sync.refresh", {})
+tick(5)
+fixtures.refresh.feeds["12"] = { ps = 3, nt = 3, ng = 4, feed_title = "Phoronix", active = true }
+tick(70)
+command("quick", "sync.refresh", {})
+expect(tickUntil(function()
+	return #noctalia.notifyCalls == 1
+end, 40), "first notification batch arrives")
+local firstBatchCtx = noctalia.notifyCalls[1] and noctalia.notifyCalls[1].options.context
+
+-- Second batch with a different Focus story after cooldown
+fixtures.focusHashes.unread_feed_story_hashes = { ["34"] = { "34:focus2" } }
+fixtures.river.stories = {
+	{
+		story_hash = "34:focus2",
+		story_title = "Second Focus",
+		story_feed_id = 34,
+		story_timestamp = tostring(1796868000),
+		read_status = 0,
+		score = 1,
+		story_permalink = "https://lobste.rs/s/2",
+		story_content = "<p>Second</p>",
+		story_tags = {},
+	},
+}
+fixtures.refresh.feeds["34"] = { ps = 2, nt = 2, ng = 0, feed_title = "Lobsters", active = true }
+clock = clock + 31 * 60 * 1000
+command("quick", "sync.refresh", {})
+expect(tickUntil(function()
+	return #noctalia.notifyCalls == 2
+end, 40), "second notification batch arrives")
+
+local markBatchBaseline = #requests
+onNotifyAction("mark_read", firstBatchCtx)
+tickUntil(function()
+	for i = markBatchBaseline + 1, #requests do
+		if routeOf(requests[i].url) == "/reader/mark_story_hashes_as_read" then
+			return true
+		end
+	end
+	return false
+end, 40)
+local markedBody = ""
+for i = markBatchBaseline + 1, #requests do
+	if routeOf(requests[i].url) == "/reader/mark_story_hashes_as_read" then
+		markedBody = requests[i].body or ""
+	end
+end
+expect(markedBody:find("12%3Aabc123", 1, true) ~= nil and markedBody:find("34%3Afocus2", 1, true) == nil, "mark_read on older notification marks only its own batch")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then

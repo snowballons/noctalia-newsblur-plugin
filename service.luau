@@ -77,9 +77,8 @@ local notificationState = {
 	seenHashSet = {},
 	lastNotifyAt = 0,
 	primed = false,
-	pendingOpenHash = nil,
-	lastNotifiedHashes = {},
-	lastNotifiedContext = {},
+	batches = {},
+	batchOrder = {},
 }
 -- Each panel keeps its own page and article view so opening the reader never
 -- clobbers the quick panel's list (and vice versa).
@@ -207,9 +206,8 @@ local function resetAccount()
 	notificationState.focusPs = nil
 	notificationState.primed = false
 	notificationState.lastNotifyAt = 0
-	notificationState.pendingOpenHash = nil
-	notificationState.lastNotifiedHashes = {}
-	notificationState.lastNotifiedContext = {}
+	notificationState.batches = {}
+	notificationState.batchOrder = {}
 	notificationState.seenHashOrder = {}
 	notificationState.seenHashSet = {}
 	for _, view in ipairs(VIEWS) do
@@ -689,6 +687,19 @@ local function pendingReadHashes()
 	return pending
 end
 
+local NOTIFY_BATCH_MAX = 20
+
+local function rememberNotifyBatch(key, batch)
+	if notificationState.batches[key] == nil then
+		notificationState.batchOrder[#notificationState.batchOrder + 1] = key
+	end
+	notificationState.batches[key] = batch
+	while #notificationState.batchOrder > NOTIFY_BATCH_MAX do
+		local oldest = table.remove(notificationState.batchOrder, 1)
+		notificationState.batches[oldest] = nil
+	end
+end
+
 local function notifyFocusStories(candidates)
 	if #candidates == 0 then
 		return 0
@@ -696,17 +707,16 @@ local function notifyFocusStories(candidates)
 	local title = noctalia.tr("notify.focus_title", { count = #candidates })
 	local feedTitles = uniqueFeedTitles(candidates)
 	local body = #feedTitles > 0 and noctalia.tr("notify.focus_body", { feeds = table.concat(feedTitles, ", ") }) or nil
-	local context = {}
-	for index, story in ipairs(candidates) do
-		context["hash" .. tostring(index)] = story.hash
-		context["feedId" .. tostring(index)] = story.feedId
-		context["score" .. tostring(index)] = story.score
-	end
-	notificationState.lastNotifiedHashes = {}
-	notificationState.lastNotifiedContext = context
+	local batchKey = candidates[1].hash
+	local batch = {}
 	for _, story in ipairs(candidates) do
-		notificationState.lastNotifiedHashes[#notificationState.lastNotifiedHashes + 1] = story.hash
+		batch[#batch + 1] = {
+			hash = story.hash,
+			feedId = story.feedId,
+			score = tonumber(story.score) or 0,
+		}
 	end
+	rememberNotifyBatch(batchKey, batch)
 
 	local options = {
 		actions = {
@@ -714,7 +724,7 @@ local function notifyFocusStories(candidates)
 			{ id = "mark_read", label = noctalia.tr("notify.mark_read") },
 		},
 		onAction = "onNotifyAction",
-		context = candidates[1].hash,
+		context = batchKey,
 	}
 
 	local ok = pcall(function()
@@ -735,21 +745,19 @@ function onNotifyAction(actionId, context)
 	if type(firstHash) ~= "string" or firstHash == "" then
 		return
 	end
+	if session == nil or meta.auth ~= "signed_in" then
+		return
+	end
 	if actionId == "mark_read" then
-		for _, hash in ipairs(notificationState.lastNotifiedHashes or {}) do
-			local ctx = notificationState.lastNotifiedContext or {}
-			local feedId = nil
-			local score = 0
-			for i = 1, #notificationState.lastNotifiedHashes do
-				if ctx["hash" .. tostring(i)] == hash then
-					feedId = ctx["feedId" .. tostring(i)]
-					score = tonumber(ctx["score" .. tostring(i)]) or 0
-				end
-			end
-			setRead(hash, true, score, feedId)
+		local batch = notificationState.batches[firstHash]
+		if type(batch) ~= "table" then
+			return
+		end
+		notificationState.batches[firstHash] = nil
+		for _, item in ipairs(batch) do
+			setRead(item.hash, true, item.score, item.feedId)
 		end
 	elseif actionId == "default" or actionId == "open" then
-		notificationState.pendingOpenHash = firstHash
 		noctalia.state.set("nb.nav", {
 			target = "quick",
 			kind = "focus",
