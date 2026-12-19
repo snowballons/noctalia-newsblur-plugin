@@ -58,7 +58,6 @@ local function emptyMeta()
 		message = nil,
 		retryAt = 0,
 		syncedAt = 0,
-		lastAttemptAt = 0,
 		offline = false,
 		queue = { reads = 0, stars = 0 },
 	}
@@ -281,7 +280,7 @@ local function saveArticles()
 		entries[hash] = cached
 		count = count + 1
 	end
-	if count > ARTICLE_CACHE_MAX then
+	while count > ARTICLE_CACHE_MAX do
 		local oldestHash, oldestAt = nil, nil
 		for hash, cached in pairs(entries) do
 			local at = tonumber(cached.fetchedAt) or 0
@@ -291,6 +290,9 @@ local function saveArticles()
 		end
 		if oldestHash ~= nil then
 			entries[oldestHash] = nil
+			count = count - 1
+		else
+			break
 		end
 	end
 	articleCache = entries
@@ -347,7 +349,6 @@ local function noteResult(result)
 		offlineFails = 0
 		meta.offline = false
 		meta.retryAt = 0
-		meta.lastAttemptAt = noctalia.nowMs()
 		return true
 	end
 	if result.kind == http.KIND.auth then
@@ -1065,7 +1066,6 @@ local function jobFeeds()
 		meta.message = nil
 		meta.offline = false
 		meta.syncedAt = noctalia.nowMs()
-		meta.lastAttemptAt = meta.syncedAt
 		applyPendingIntentCounts()
 		meta.counts.saved = feedModel.starredCount or 0
 		saveFeeds()
@@ -1853,19 +1853,23 @@ if session ~= nil then
 		failServer(restoreServer == nil and "bad_server" or "server_changed")
 	else
 		local cachedFeeds = cache.load("feeds.json", SCHEMA)
-		if type(cachedFeeds) == "table" and type(cachedFeeds.feeds) == "table" then
+		if type(cachedFeeds) == "table" and type(cachedFeeds.feeds) == "table" and type(cachedFeeds.order) == "table" then
 			-- An older snapshot could save an empty feed map beside a populated order
 			-- (integer table keys do not survive JSON). Ignore it and refetch.
-			if next(cachedFeeds.feeds) ~= nil or #(cachedFeeds.order or {}) == 0 then
+			if next(cachedFeeds.feeds) ~= nil or #cachedFeeds.order == 0 then
+				if type(cachedFeeds.folders) ~= "table" then
+					cachedFeeds.folders = {}
+				end
 				feedModel = cachedFeeds
 			end
 		end
 
 		local cachedPages = cache.load("pages.json", SCHEMA)
 		if type(cachedPages) == "table" and type(cachedPages.views) == "table" then
-			pageCache = cachedPages.views
-			for k in pairs(pageCache) do
-				pageOrder[#pageOrder + 1] = k
+			for k, v in pairs(cachedPages.views) do
+				if type(k) == "string" and type(v) == "table" and type(v.stories) == "table" then
+					putPageCache(k, v)
+				end
 			end
 			local cached = pageCache[pageKey("unread", nil, nil, 1)]
 			if cached ~= nil then
@@ -1877,16 +1881,30 @@ if session ~= nil then
 
 		local cachedArticles = cache.load("articles.json", SCHEMA)
 		if type(cachedArticles) == "table" and type(cachedArticles.entries) == "table" then
-			articleCache = cachedArticles.entries
+			for k, v in pairs(cachedArticles.entries) do
+				if type(k) == "string" and type(v) == "table" and type(v.hash) == "string" then
+					articleCache[k] = v
+				end
+			end
 		end
 
 		local cachedMeta = cache.load("meta.json", SCHEMA)
 		if type(cachedMeta) == "table" then
-			meta.counts = cachedMeta.counts or meta.counts
-			meta.premium = cachedMeta.premium
+			if type(cachedMeta.counts) == "table" then
+				meta.counts = {
+					unread = tonumber(cachedMeta.counts.unread) or 0,
+					focus = tonumber(cachedMeta.counts.focus),
+					saved = tonumber(cachedMeta.counts.saved) or 0,
+				}
+			end
+			if type(cachedMeta.premium) == "boolean" then
+				meta.premium = cachedMeta.premium
+			end
 			meta.paywall = cachedMeta.paywall == true
 			meta.syncedAt = tonumber(cachedMeta.syncedAt) or 0
-			meta.username = cachedMeta.username
+			if type(cachedMeta.username) == "string" then
+				meta.username = cachedMeta.username
+			end
 			notificationState.focusPs = tonumber(cachedMeta.focusPs)
 			notificationState.lastNotifyAt = tonumber(cachedMeta.lastNotifyAt) or 0
 			restoreSeenFocusHashes(cachedMeta.seenFocusHashes)
@@ -1981,9 +1999,11 @@ end
 function onResume()
 	notificationState.primed = false
 	meta.offline = false
-	meta.retryAt = 0
-	pausedUntil = 0
 	offlineFails = 0
+	if noctalia.nowMs() >= pausedUntil then
+		pausedUntil = 0
+		meta.retryAt = 0
+	end
 	nextRefreshAt = noctalia.nowMs() + 2000
 	publishMeta()
 end

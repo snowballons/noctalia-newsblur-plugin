@@ -2053,6 +2053,37 @@ if #heldRefresh >= 1 then
 end
 expect(metaState().counts.unread == unreadWithPending, "jobRefresh preserves optimistic count for un-acked pending intents")
 
+print("robustness: onResume preserves rate-limit pause and restore validates cache shapes")
+forcedStatus = 429
+command("quick", "sync.refresh", {})
+forcedStatus = nil
+expect(metaState().status == "rate_limited" and (metaState().retryAt or 0) > clock, "429 sets rate_limited and retryAt")
+onResume()
+local reqBeforeResumeTick = #requests
+tick(5)
+expect(#requests == reqBeforeResumeTick, "onResume does not clear an active rate-limit pause")
+
+-- Corrupt inner cache shapes on restore are discarded safely
+files["/data/pages.json"] = noctalia.json.encode({
+	schema = 1,
+	views = {
+		["unread:all:1:30"] = { stories = "not-a-table" },
+		badkey = "not-a-table",
+	},
+})
+files["/data/meta.json"] = noctalia.json.encode({
+	schema = 1,
+	counts = "corrupt",
+	username = 123,
+})
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+expect(type((stateStore["nb.page.quick"] or {}).stories) == "table", "corrupt page cache shape is discarded on restore")
+expect(type(metaState().counts) == "table", "corrupt meta counts shape is discarded on restore")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then
