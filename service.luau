@@ -199,6 +199,10 @@ local function resetAccount()
 	offlineFails = 0
 	bucketReady = {}
 	jobs = {}
+	if inflight ~= nil then
+		inflight.abandoned = true
+		inflight = nil
+	end
 	nextRefreshAt = 0
 	notificationState.focusPs = nil
 	notificationState.primed = false
@@ -488,6 +492,7 @@ local function request(spec, priority, bucket, handler, opts)
 					-- longer owns the state it wants to update.
 					if (guard ~= nil and guard.abandoned)
 						or epoch ~= accountEpoch
+						or meta.auth == "signing_in"
 						or owner == nil
 						or session ~= owner
 						or session.server ~= server then
@@ -833,7 +838,7 @@ local function maybeNotifyFromRefresh(result)
 end
 
 local function queueFlush()
-	if session == nil or meta.auth == "expired" or meta.auth == "signed_out" then
+	if session == nil or meta.auth == "expired" or meta.auth == "signed_out" or meta.auth == "signing_in" then
 		return
 	end
 	enqueue({
@@ -1473,6 +1478,11 @@ handlers["auth.cookie"] = function(args, sender, id)
 		return
 	end
 	local epoch = accountEpoch
+	local previous = session
+	local prevAuth = meta.auth
+	meta.auth = "signing_in"
+	meta.status = "syncing"
+	publishMeta()
 
 	authLib.validateCookie(server, value, function(valid, validation)
 		if epoch ~= accountEpoch then
@@ -1490,7 +1500,7 @@ handlers["auth.cookie"] = function(args, sender, id)
 				code = "rate_limit"
 				message = noctalia.tr("error.rate_limit")
 			end
-			meta.auth = "signed_out"
+			meta.auth = previous ~= nil and prevAuth or "signed_out"
 			meta.status = "error"
 			meta.message = message
 			publishMeta()
@@ -1498,7 +1508,7 @@ handlers["auth.cookie"] = function(args, sender, id)
 			return
 		end
 		if configuredServer() ~= server then
-			meta.auth = "signed_out"
+			meta.auth = previous ~= nil and prevAuth or "signed_out"
 			meta.status = "error"
 			meta.message = noctalia.tr("auth.server_changed")
 			publishMeta()
@@ -1851,7 +1861,7 @@ function update()
 		publishMeta()
 	end
 
-	if session == nil or meta.auth == "expired" or meta.auth == "signed_out" then
+	if session == nil or meta.auth == "expired" or meta.auth == "signed_out" or meta.auth == "signing_in" then
 		return
 	end
 	if now < pausedUntil then

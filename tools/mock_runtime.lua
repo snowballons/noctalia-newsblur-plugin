@@ -1866,6 +1866,36 @@ local savedOverCap = cacheLib.save("pages.json", { big = huge })
 noctalia.json.encode = realJsonEncode
 expect(savedOverCap == false, "cache.save enforces M.CAPS on pages.json")
 
+print("sign-in transition: old-account responses are gated and hung inflight jobs are abandoned")
+for path in pairs(files) do
+	files[path] = nil
+end
+resetFixtures()
+watchers = {}
+stateStore["nb.cmd"] = nil
+stateStore["nb.evt"] = nil
+loadEntry("service.luau")
+activeUpdate = update
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=first_acc" })
+tick(6)
+local heldOldFeed = {}
+deferredHttp = heldOldFeed
+command("quick", "sync.feeds", {})
+expect(#heldOldFeed == 1, "old account feed request is inflight")
+local heldNewAuth = {}
+deferredHttp = heldNewAuth
+command("auth", "auth.cookie", { cookie = "newsblur_sessionid=second_acc" })
+expect(metaState().auth == "signing_in", "auth.cookie sets signing_in while validating")
+heldOldFeed[1]()
+expect(metaState().auth == "signing_in", "old account feed response cannot overwrite signing_in")
+deferredHttp = nil
+local feedsBeforeNewAuth = #requests
+while #heldNewAuth > 0 do
+	table.remove(heldNewAuth, 1)()
+end
+expect(metaState().auth == "signed_in", "new account finishes sign-in")
+expect(#requests > feedsBeforeNewAuth, "new account jobFeeds runs immediately without waiting for hung old inflight job")
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then
