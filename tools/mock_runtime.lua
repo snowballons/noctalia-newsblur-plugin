@@ -1960,6 +1960,59 @@ for i = markBatchBaseline + 1, #requests do
 end
 expect(markedBody:find("12%3Aabc123", 1, true) ~= nil and markedBody:find("34%3Afocus2", 1, true) == nil, "mark_read on older notification marks only its own batch")
 
+print("reader & quick: reader paywall/noFeeds/picker and configured server openNewsBlur")
+local function hasNodeMatching(node, pred)
+	if type(node) ~= "table" then
+		return false
+	end
+	if pred(node) then
+		return true
+	end
+	for _, child in ipairs(node.children or {}) do
+		if hasNodeMatching(child, pred) then
+			return true
+		end
+	end
+	return false
+end
+local function findButtonByText(node, text)
+	if type(node) ~= "table" then
+		return nil
+	end
+	if node.type == "button" and node.props and node.props.text == text then
+		return node
+	end
+	for _, child in ipairs(node.children or {}) do
+		local hit = findButtonByText(child, text)
+		if hit ~= nil then
+			return hit
+		end
+	end
+	return nil
+end
+
+loadEntry("reader.luau")
+noctalia.state.set("nb.meta", { auth = "signed_in", server = "https://self.example", counts = { unread = 1 } })
+noctalia.state.set("nb.feeds", { order = { "12" }, feeds = { ["12"] = { id = 12, title = "F" } } })
+noctalia.state.set("nb.page.reader", { kind = "unread", stories = {}, paywall = true, loading = false, fetchedAt = clock })
+onOpen({})
+expect(hasNodeMatching(panelTree, function(n)
+	return n.type == "label" and n.props and n.props.text == "panel.reader.title"
+end), "reader header uses panel.reader.title")
+expect(hasNodeMatching(panelTree, function(n)
+	return n.type == "button" and n.props and n.props.glyph == "rss"
+end), "reader header exposes a feed-picker button")
+expect(findButtonByText(panelTree, "paywall.choose_feed") ~= nil, "reader shows paywall choose_feed card when paywalled with 0 stories")
+noctalia.state.set("nb.feeds", { order = {}, feeds = {} })
+local openNbBtn = findButtonByText(panelTree, "empty.open_newsblur")
+expect(openNbBtn ~= nil, "reader shows noFeeds state when feed count is 0")
+if openNbBtn ~= nil then
+	local beforeOpen = #commands
+	openNbBtn.props.onClick()
+	expect(#commands == beforeOpen + 1 and commands[#commands][2] == "https://self.example", "openNewsBlur uses configured meta.server")
+end
+onClose()
+
 print("")
 print(string.format("%d checks, %d failed", checks, failures))
 if failures > 0 then
